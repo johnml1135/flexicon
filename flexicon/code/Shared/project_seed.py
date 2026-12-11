@@ -82,6 +82,18 @@ def ensure_phoneme_set(cache):
     return phoneme_set, True
 
 
+class _BoundaryMarkerFactory:
+    """Reach ``IPhBdryMarkerFactory.Create(Guid, IPhPhonemeSet)``."""
+
+    @staticmethod
+    def of(cache):
+        # Create(Guid, IPhPhonemeSet) is an explicit interface implementation
+        # on PhBdryMarkerFactory, so it is only reachable through the interface.
+        return IPhBdryMarkerFactory(
+            cache.ServiceLocator.GetService(IPhBdryMarkerFactory)
+        )
+
+
 def find_boundary_marker(phoneme_set, guid):
     """The marker in ``phoneme_set`` with this guid, or None."""
     for marker in phoneme_set.BoundaryMarkersOC:
@@ -103,11 +115,7 @@ def ensure_boundary_marker(cache, kind, representation=None):
     existing = find_boundary_marker(phoneme_set, guid)
     if existing is not None:
         return existing, False
-    # Create(Guid, IPhPhonemeSet) is an explicit interface implementation on
-    # PhBdryMarkerFactory, so it is only reachable through the interface.
-    factory = IPhBdryMarkerFactory(
-        cache.ServiceLocator.GetService(IPhBdryMarkerFactory)
-    )
+    factory = _BoundaryMarkerFactory.of(cache)
     marker = factory.Create(guid, phoneme_set)
     ws = cache.DefaultVernWs
     text = TsStringUtils.MakeString(rep, ws)
