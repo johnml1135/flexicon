@@ -505,7 +505,7 @@ def ImportHermitCrabGrammar(grammar_xml_path, project_dir, name,
 
     Notes:
         Strata layouts, metathesis rules, circumfix and other affix-process
-        outputs, head features, stem names, compounding rules and enclitics are
+        outputs, foot features, compounding rules and enclitics are
         refused by name; see ``docs/HERMITCRAB_IMPORT.md``.
     """
     FLExProject, flexicon_initialize = _runtime()
