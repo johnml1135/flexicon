@@ -18,6 +18,9 @@ The witnessed survey also applies the slice comparison and finds no process subr
 No witnessed grammar contains an affix process: the largest refused group among them is not an affix-process
 group (see the refusal list in the report), so the unlock is in the unwitnessed table.
 
-Refusal reasons among the 111 still-refused unwitnessed grammars (first refusal each): strata layouts about 24,
-MPR group not `exceptionFeatures` 14, compounding rules 13, head features 10, Clitics 9, metathesis 6,
-circumfix output 5, rest one-offs.
+Refusal reasons among the 111 still-refused unwitnessed grammars (the first refusal of each, grouped by
+keyword over the survey file): strata layout 26, MPR group or feature 14, compounding rule 13, head features 10,
+metathesis 6, non-`+`/`#` boundary representation 6, circumfix output 4, optional context in a phonological rule 1,
+and 31 one-offs (17 of them refused inside a morphological rule, the rest in entries, classes and phonology). Compounding
+and head features, the constructs fx-10 was to import next, account for 23 of the 111, and
+every one of those grammars also uses head features or a syntactic feature system.
