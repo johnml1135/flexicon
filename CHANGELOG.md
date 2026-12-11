@@ -15,6 +15,21 @@ Targets 4.14.0.
 
 ### Added
 
+- **HermitCrab grammar import.** `flexicon.importers.hermitcrab.ImportHermitCrabGrammar(grammar_xml, project_dir, name)`
+  builds a new FLEx project from a HermitCrabInput `grammar.xml` through flexicon's own API
+  (phonology, natural classes, environments, POS, entries with allomorphs and MSAs, inflection
+  classes' MPR features, affix templates and slots, derivational affixes, multi-sub-rule phonological
+  rules with alpha variables, ad hoc prohibitions, parser parameters). Unsupported constructs are
+  refused by name with their element path before anything is written, and a failed write deletes the
+  half-made project. CLI: `python -m flexicon.importers.hermitcrab <grammar.xml> <out-dir>` (exit 7 on
+  refusal; `unmapped` notes go to stderr). Every DTD attribute on a covered element is read, mapped or
+  refused by path (`AffixTemplate@final`, `Stratum@phonologicalRuleOrder`, `MorphologicalRule@blockable`
+  and any `isActive="no"` among them). The save is inside the all-or-nothing cleanup and a cleanup error
+  never masks the original one. Covered / refused table: `docs/HERMITCRAB_IMPORT.md`.
+- **Witness comparison tools.** `tools/hcxml_norm_diff.py` resolves every id reference to a content key
+  (a mis-wired natural class, MPR feature, allomorph, morpheme or slot rule is a diff; an unresolved
+  reference is an error) and `tools/hc_import_survey.py` reproduces the import-versus-witness survey
+  over the fpc grammars.
 - **Compound rule authoring.** `MorphRules.CreateCompoundRule` now creates the
   left, right and result MSAs HermitCrab's loader needs (it previously made a
   rule with no MSAs, which `HCLoader` cannot load) and takes `head_last`,
