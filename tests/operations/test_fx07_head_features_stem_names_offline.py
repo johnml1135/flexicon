@@ -20,6 +20,22 @@ from flexicon.code.Grammar.POSOperations import POSOperations
 from flexicon.code.Lexicon.MSAOperations import MSAOperations
 
 F1, V1, V2 = "feat-1", "val-1", "val-2"
+F2, V3 = "feat-2", "val-3"   # a second closed feature and its own value
+CF = "cfeat"                 # a complex feature
+POSG = "pos-guid"            # not a feature definition
+
+
+def _fs_objects():
+    f1 = SimpleNamespace(ClassName="FsClosedFeature", Guid=F1)
+    f2 = SimpleNamespace(ClassName="FsClosedFeature", Guid=F2)
+    return {
+        F1: f1, F2: f2,
+        CF: SimpleNamespace(ClassName="FsComplexFeature", Guid=CF),
+        V1: SimpleNamespace(ClassName="FsSymFeatVal", Guid=V1, Owner=f1),
+        V2: SimpleNamespace(ClassName="FsSymFeatVal", Guid=V2, Owner=f1),
+        V3: SimpleNamespace(ClassName="FsSymFeatVal", Guid=V3, Owner=f2),
+        POSG: SimpleNamespace(ClassName="PartOfSpeech", Guid=POSG),
+    }
 
 
 class _Seq:
@@ -48,13 +64,14 @@ def _ms():
     )
 
 
-def _wire(ops, monkeypatch, known=(F1, V1, V2)):
+def _wire(ops, monkeypatch):
+    known = _fs_objects()
     monkeypatch.setattr(ops, "_Resolve", lambda o, cls, allow_none=False: o)
     monkeypatch.setattr(ops, "_TransactionCM",
                         lambda label: contextlib.nullcontext())
     monkeypatch.setattr(
         ops, "_ResolveFsByGuid",
-        lambda g, kind=None: object() if g in known else None)
+        lambda g, kind=None: known.get(g))
 
 
 def _project(write=True, factories=None):
@@ -99,8 +116,8 @@ class TestMsaHeadFeatures:
 
     def test_nested_spec_is_enveloped_recursively(self, msa_env):
         ops, msa, applied = msa_env
-        ops.SetFeatures(msa, {F1: {F1: V2}})
-        assert applied[0][2]["specs"][F1] == {
+        ops.SetFeatures(msa, {CF: {F1: V2}})
+        assert applied[0][2]["specs"][CF] == {
             "TypeGuid": None, "specs": {F1: V2}}
 
     def test_unknown_guid_raises_before_mutation(self, msa_env):
@@ -108,6 +125,26 @@ class TestMsaHeadFeatures:
         with pytest.raises(FP_ParameterError):
             ops.SetFeatures(msa, {F1: "nope"})
         assert msa.MsFeaturesOA == "old" and not applied
+
+    @pytest.mark.parametrize("spec", [
+        {POSG: V1},                  # a POS, not a feature definition
+        {F1: POSG},                  # value is not a symbolic value
+        {F1: V3},                    # value belongs to another feature
+        {F1: {F1: V1}},              # nested spec on a closed feature
+        {F1: V1, F1.upper(): V2},    # keys differ only by case
+    ])
+    def test_wrong_type_or_membership_refused_before_mutation(
+            self, msa_env, spec):
+        ops, msa, applied = msa_env
+        with pytest.raises(FP_ParameterError) as exc:
+            ops.SetFeatures(msa, spec)
+        assert msa.MsFeaturesOA == "old" and not applied
+        assert any(g in str(exc.value) for g in (POSG, V3, F1, F1.upper()))
+
+    def test_valid_value_of_its_feature_accepted(self, msa_env):
+        ops, msa, applied = msa_env
+        ops.SetFeatures(msa, {F1: V1, F2: V3})
+        assert applied and msa.MsFeaturesOA is None
 
     def test_non_dict_spec_rejected(self, msa_env):
         ops, msa, applied = msa_env
@@ -175,7 +212,8 @@ def pos_env(monkeypatch):
     factories = {
         m.IMoStemNameFactory: _Factory(lambda: SimpleNamespace(
             ClassName="MoStemName", Guid="sn", Name=_ms(),
-            Abbreviation=_ms(), RegionsOC=_Seq(), Owner=None)),
+            Abbreviation=_ms(), RegionsOC=_Seq([SimpleNamespace(IsEmpty=True)]),
+            Owner=None)),
         m.IFsFeatStrucFactory: _Factory(
             lambda: SimpleNamespace(ClassName="FsFeatStruc")),
         m.IFsClosedValueFactory: _Factory(object),
@@ -220,6 +258,23 @@ class TestStemNames:
         assert [a[1]["specs"] for a in applied] == [{F1: V1}, {F1: V2}]
         assert all(a[2] == "raise" for a in applied)
 
+    def test_seeded_empty_region_removed_when_regions_given(self, pos_env):
+        ops, pos, _ = pos_env
+        sn = ops.CreateStemName(pos, "a", regions=[{F1: V1}])
+        assert sn.RegionsOC.Count == 1
+        assert not any(getattr(r, "IsEmpty", False)
+                       for r in sn.RegionsOC.items)
+
+    def test_regions_empty_list_means_exactly_none(self, pos_env):
+        ops, pos, _ = pos_env
+        sn = ops.CreateStemName(pos, "a", regions=[])
+        assert sn.RegionsOC.Count == 0
+
+    def test_seeded_empty_region_kept_when_regions_omitted(self, pos_env):
+        ops, pos, _ = pos_env
+        sn = ops.CreateStemName(pos, "a")
+        assert sn.RegionsOC.Count == 1 and sn.RegionsOC.items[0].IsEmpty
+
     def test_bad_region_validated_before_anything_created(self, pos_env):
         ops, pos, applied = pos_env
         with pytest.raises(FP_ParameterError):
@@ -248,7 +303,7 @@ class TestStemNames:
 
     def test_add_remove_replace_regions(self, pos_env):
         ops, pos, _ = pos_env
-        sn = ops.CreateStemName(pos, "a")
+        sn = ops.CreateStemName(pos, "a", regions=[])
         ops.AddStemNameRegion(sn, {F1: V1})
         ops.AddStemNameRegion(sn, {F1: V2})
         assert sn.RegionsOC.Count == 2
