@@ -180,3 +180,46 @@ class TestSets:
         seg = b.find("SegmentDefinition")
         seg[:] = [seg[0], seg[2], seg[1]]
         assert nd.diff_lines(nd.canon_tree(a), nd.canon_tree(b)) == []
+
+
+TWINS = """<R>
+<PartOfSpeech id="pos1"><Name>N</Name></PartOfSpeech>
+<MorphologicalRule id="mrule1" requiredPartsOfSpeech="pos1"><Name>d</Name><MorphologicalSubrules>
+<MorphologicalSubrule id="ms1"><MorphologicalOutput><InsertSegments><PhoneticShape>+d</PhoneticShape></InsertSegments></MorphologicalOutput></MorphologicalSubrule>
+<MorphologicalSubrule id="ms2"><MorphologicalOutput><InsertSegments><PhoneticShape>+d</PhoneticShape></InsertSegments></MorphologicalOutput></MorphologicalSubrule>
+</MorphologicalSubrules></MorphologicalRule>
+<LexicalEntries>
+<LexicalEntry id="e1" partOfSpeech="pos1"><Allomorphs><Allomorph id="a1"><PhoneticShape>sag</PhoneticShape></Allomorph></Allomorphs></LexicalEntry>
+<LexicalEntry id="e2" partOfSpeech="pos1"><Allomorphs><Allomorph id="a2"><PhoneticShape>tag</PhoneticShape></Allomorph></Allomorphs></LexicalEntry>
+</LexicalEntries>
+<AllomorphCoOccurrenceRules>
+<AllomorphCoOccurrenceRule primaryAllomorph="a1" otherAllomorphs="@X@" />
+<AllomorphCoOccurrenceRule primaryAllomorph="a2" otherAllomorphs="@Y@" />
+</AllomorphCoOccurrenceRules></R>"""
+
+
+def twins(x, y, swap=False):
+    root = ET.fromstring(TWINS.replace("@X@", x).replace("@Y@", y))
+    if swap:
+        subs = root.find(".//MorphologicalSubrules")
+        subs[:] = list(reversed(list(subs)))
+    return nd.canon_tree(root)
+
+
+class TestInterchangeableTwins:
+    def test_swapping_identical_subrules_with_their_referrers_is_not_a_diff(self):
+        # sag excludes the first twin, tag the second; the same grammar listed the other
+        # way round (and so labelled the other way round) is the same grammar.
+        assert nd.diff_lines(twins("ms1", "ms2"), twins("ms2", "ms1", swap=True)) == []
+
+    def test_pointing_both_prohibitions_at_one_twin_is_a_diff(self):
+        assert nd.diff_lines(twins("ms1", "ms2"), twins("ms1", "ms1"))
+
+    def test_stratum_rule_list_is_a_set_only_when_unordered(self):
+        def stratum(order, rules):
+            return nd.canon_tree(ET.fromstring(
+                '<R><MorphologicalRule id="r1"><Name>a</Name></MorphologicalRule>'
+                '<MorphologicalRule id="r2"><Name>b</Name></MorphologicalRule>'
+                '<Stratum morphologicalRuleOrder="%s" morphologicalRules="%s"/></R>' % (order, rules)))
+        assert nd.diff_lines(stratum("unordered", "r1 r2"), stratum("unordered", "r2 r1")) == []
+        assert nd.diff_lines(stratum("linear", "r1 r2"), stratum("linear", "r2 r1"))
