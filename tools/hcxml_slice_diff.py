@@ -52,6 +52,7 @@ import collections
 import copy
 import difflib
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 
 import os
@@ -250,7 +251,8 @@ def head_slices(root, keys):
             r.get("requiredStemName") or "-"))
         for s in r.findall("MorphologicalSubrules/MorphologicalSubrule"):
             out.append("%s|required=%s" % (keys[s], _fs(s.find("RequiredHeadFeatures"))))
-    return out
+    # FieldWorks stores text decomposed (NFD), grammar.xml may be composed: compare normalised
+    return [unicodedata.normalize("NFD", x) for x in out]
 
 
 def load_head(path, grammar=False):

@@ -15,6 +15,7 @@
 import copy
 import os
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -175,3 +176,16 @@ def test_grammar_without_head_constructs_compares_equal_to_its_projection(tmp_pa
     p = as_projection(g)
     gp, pp = rich.write(tmp_path, g, "g.xml"), rich.write(tmp_path, p, "p.xml")
     assert sd.count_head(gp) == 0 and sd.diff_head(gp, pp) == []
+
+
+def test_composed_and_decomposed_text_compare_equal(tmp_path):
+    """FieldWorks stores text decomposed; a composed form in grammar.xml must still match."""
+    def decompose(p):
+        for n in p.iter("PhoneticShape"):
+            n.text = unicodedata.normalize("NFD", (n.text or "").replace("a", "\u00e1"))
+    g = grammar()
+    for n in g.iter("PhoneticShape"):
+        n.text = (n.text or "").replace("a", "\u00e1")          # composed
+    p = as_projection(g)
+    decompose(p)
+    assert sd.diff_head(rich.write(tmp_path, g, "g.xml"), rich.write(tmp_path, p, "p.xml")) == []
