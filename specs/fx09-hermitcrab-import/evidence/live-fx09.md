@@ -79,19 +79,26 @@ Refused rows give the construct refused (an element path under `HermitCrabInput/
 
 ## How the numbers were earned
 
-The first run with the repaired comparison (ids resolved to content keys, order kept everywhere) reported identical 22, differ 15,
-refused 11. None of the 15 was a mis-wiring. Each was a difference in a collection whose order is not data, which the old
-comparison had hidden by sorting everything:
+The first complete run with the repaired comparison (ids resolved to content keys, order kept everywhere it was not yet
+known to be arbitrary) reported identical 22, differ 15, refused 11. None of the 15 was a mis-wiring. Each was a difference in a
+collection whose order is not data, which the old comparison had hidden by sorting everything. Classified by the first differing
+line, and confirmed by the single fix that cleared each group:
 
-- feature values of a segment or class (an LCM set, projected in guid order, so even two imports of one grammar differ): 7 grammars;
 - the rules held by one template slot (`IMoInflAffixSlot.Affixes` is a reference collection, projected in creation order; in
-  diacritic-segments the witness projects `-ta -s` for a grammar.xml that lists `rPl rDim`): 7 grammars, and a stratum's
-  `morphologicalRules` when its order is `unordered` (HCLoader makes every stratum unordered): 4 grammars (some overlap);
-- two entries with the same morpheme id or gloss (alias-output-with-features, partial-feature-literal-output): fixed by keying an
-  entry by morpheme id, POS and first form;
-- two content-identical subrules of one rule (allomorph-prohibition-merged-alternatives; sag and tag each exclude one of the two
-  identical `+d` subrules, and the witness and the import label the twins in opposite order): twins are told apart by what refers to
-  them, so a swap is not a diff while pointing both prohibitions at one twin is (`TestInterchangeableTwins`).
+  diacritic-segments the witness projects `-ta -s` for a grammar.xml that lists `rPl rDim`): 6 grammars (diacritic-segments,
+  suffixing-evidential-adjacency-chain, athabaskan-prefix-complex, bantu-extension-chain, excluded-cooccurrence,
+  required-template-slot);
+- a stratum's `morphologicalRules` list, a set when `morphologicalRuleOrder` is `unordered` (HCLoader makes every stratum
+  unordered): 4 grammars (boundary-narrowing-probe and the three stem-edge-gating grammars);
+- entries with the same morpheme id or gloss whose tie-break by document order disagreed with the witness: 4 grammars
+  (alias-output-with-features, partial-feature-literal-output, merge-subrules-pos-template, adhoc-prohibition-variant-msa-copies);
+  fixed by keying an entry by morpheme id, POS and first form;
+- two content-identical subrules of one rule (allomorph-prohibition-merged-alternatives: sag and tag each exclude one of two
+  identical `+d` subrules, and the witness and the import label the twins in opposite order): 1 grammar; twins are told apart by
+  what refers to them, so a swap is not a diff while pointing both prohibitions at one twin is (`TestInterchangeableTwins`).
+
+An earlier, even stricter run also showed that the feature values of one segment come out in guid order (alpha-variable-name-collision
+differed between two imports of the same grammar), so feature values are compared as a set.
 
 Deviation from the brief: the order of rules *within a slot* is not compared, because the data model keeps no such order (the
 witness itself reverses it). Which rules a slot holds, and the order of the slots in a template, are compared (tests: wrong rule in a
