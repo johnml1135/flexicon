@@ -136,3 +136,24 @@ def test_two_rules_compare_equal_when_unchanged(tmp_path):
 def test_a_wrong_rule_or_subrule_position_is_reported(tmp_path, what):
     g, p = files(tmp_path, ATTRIBUTION[what], base=two_rules)
     assert sd.diff(g, p), what
+
+
+def test_survey_removes_the_imported_project_when_hc_project_fails(tmp_path, monkeypatch):
+    import types
+    import hc_import_survey as survey
+    work = tmp_path / "work"
+    (work / "Projects").mkdir(parents=True)
+    name = "edgecasesx"[-40:]
+
+    def fake_import(gdir, nm, projects):
+        os.makedirs(os.path.join(projects, nm))
+        return types.SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    def boom(*a):
+        raise RuntimeError("hc-project exploded")
+
+    monkeypatch.setattr(survey, "_run_import", fake_import)
+    monkeypatch.setattr(survey, "project_with_hc", boom)
+    status, detail = survey.survey_unwitnessed(str(tmp_path), "x.dll", "edge-cases/x", str(work))
+    assert status == "failed" and "exploded" in detail
+    assert os.listdir(work / "Projects") == []

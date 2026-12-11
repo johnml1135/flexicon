@@ -134,13 +134,14 @@ def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
         nproc = hcxml_slice_diff.count(os.path.join(gdir, "grammar.xml"))
     except Exception as e:  # noqa: BLE001
         return "failed", "hc-project/compare: %s" % str(e).strip().splitlines()[0]
-    shutil.rmtree(os.path.join(projects, name), ignore_errors=True)
+    finally:                      # the imported project goes whatever happened
+        shutil.rmtree(os.path.join(projects, name), ignore_errors=True)
     diag = line.rsplit("diagnostics=", 1)[-1].split()[0] if "diagnostics=" in line else "?"
     if sd:
         return "differ", "process subrules differ from grammar.xml: %d lines" % len(sd)
     if diag != "0":
         return "loaddiag", "diagnostics=%s" % diag
-    return "imported", ("%d process subrules equal grammar.xml" % nproc) if nproc else ""
+    return "imported", ("process slice equal to grammar.xml (%d process subrules)" % nproc) if nproc else ""
 
 
 def main(argv=None):
