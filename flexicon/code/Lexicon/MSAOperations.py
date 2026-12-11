@@ -71,7 +71,7 @@ from ..FLExProject import (
 # reaching the caller as a ClassName test or a cast (Principle VI).
 from .morphosyntax_analysis import MorphosyntaxAnalysis
 from .msa_collection import MSACollection
-from ..Shared.feature_struc_utils import c4_to_feat_struc_spec
+from ..Shared.feature_struc_utils import c4_to_feat_struc_spec, feat_struc_spec_to_c4
 
 # Concrete-interface cast for HVO/object resolution of inflection classes
 # (issue #573): project.Object(hvo) returns a bare ICmObject; InflectionClassRA
@@ -1476,6 +1476,215 @@ class MSAOperations(BaseOperations):
         if msa is None:
             return None
         return self.__ReadMsaFeatureStrucSpec(msa, "MoDerivAffMsa", slot="To")
+
+    # --- Head-feature writers (HCLoader.cs reads every one of these) ---
+
+    @OperationsMethod
+    def SetFeatures(self, sense_or_msa, spec, slot=None, struct_guid=None):
+        """
+        Replace the head-feature structure of an MSA from a
+        ``MakeFeatStruc``-shaped spec (the exact shape ``GetFeatures``
+        returns).
+
+        Writes the feature-structure property the MSA's class owns:
+        ``MoStemMsa.MsFeaturesOA`` (HCLoader.cs:758-759, 819-820),
+        ``MoInflAffMsa.InflFeatsOA`` (HCLoader.cs:1037-1038), and for
+        ``MoDerivAffMsa`` ``FromMsFeaturesOA`` (``slot="From"``,
+        HCLoader.cs:982-983) or ``ToMsFeaturesOA`` (``slot="To"``,
+        HCLoader.cs:990-991).
+
+        Args:
+            sense_or_msa: An ``ILexSense``, MSA object, HVO or GUID.
+            spec (dict): ``{feature_guid: value_guid | {nested spec}}``.
+                ``{}`` leaves a present-but-empty structure (HCLoader
+                ignores it); use ``ClearFeatures`` to remove it.
+            slot (str, optional): ``"From"`` or ``"To"``; required for a
+                ``MoDerivAffMsa``, ignored otherwise.
+            struct_guid (str, optional): GUID kept as the new top-level
+                structure's identity.
+
+        Note:
+            The new structure has no ``TypeRA``. FieldWorks' own UI
+            creates MSA feature structures the same way (see
+            FdoUi/InflectionFeatureEditor.cs, ``IFsFeatStrucFactory.Create``
+            with no type), and HCLoader ignores the type.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``sense_or_msa`` or ``spec`` is None.
+            FP_ParameterError: If the MSA class carries no head-feature
+                structure (``MoUnclassifiedAffixMsa``), a sense has no MSA,
+                ``slot`` is missing/invalid for a derivational MSA, the
+                spec is malformed, or a feature/value GUID does not
+                resolve. Everything is validated before the first write.
+
+        Example:
+            >>> number = project.InflectionFeatures.Find("number")
+            >>> plural = project.InflectionFeatures.FeatureGetValues(number)[0]
+            >>> project.MSA.SetFeatures(msa, {str(number.Guid): str(plural.Guid)})
+
+        See Also:
+            GetFeatures, ClearFeatures, SetStemFeatures, SetInflAffFeatures
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(sense_or_msa, "sense_or_msa")
+        self._ValidateParam(spec, "spec")
+        if struct_guid is not None and not isinstance(struct_guid, str):
+            raise FP_ParameterError(
+                "struct_guid must be a GUID string or None; got "
+                f"{type(struct_guid).__name__}"
+            )
+        msa, concrete_owner, prop_name = self.__HeadFeatureTarget(
+            sense_or_msa, slot
+        )
+        self._ValidatePublicFeatStrucSpec(spec, "SetFeatures")
+        c4_spec = feat_struc_spec_to_c4(spec)
+
+        with self._TransactionCM("Set MSA head features"):
+            # REPLACE semantics: drop the old structure first so the MSA
+            # ends up with exactly `spec` and `struct_guid` is honoured.
+            setattr(concrete_owner, prop_name, None)
+            self._ApplyFeatureStruc(
+                concrete_owner,
+                prop_name,
+                c4_spec,
+                struct_guid=struct_guid,
+                on_unresolved="raise",
+                label=f"MSA ({msa.ClassName}, {prop_name})",
+            )
+
+    @OperationsMethod
+    def ClearFeatures(self, sense_or_msa, slot=None):
+        """
+        Remove the head-feature structure (set the owning property to
+        None) from an MSA. Same ``slot`` rules as ``SetFeatures``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``sense_or_msa`` is None.
+            FP_ParameterError: As for ``SetFeatures``.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(sense_or_msa, "sense_or_msa")
+        _msa, concrete_owner, prop_name = self.__HeadFeatureTarget(
+            sense_or_msa, slot
+        )
+        with self._TransactionCM("Clear MSA head features"):
+            setattr(concrete_owner, prop_name, None)
+
+    @OperationsMethod
+    def SetStemFeatures(self, sense_or_msa, spec, struct_guid=None):
+        """Replace ``MoStemMsa.MsFeaturesOA`` (see ``SetFeatures``)."""
+        self.__RequireMsaClass(sense_or_msa, "MoStemMsa", "SetStemFeatures")
+        self.SetFeatures(sense_or_msa, spec, struct_guid=struct_guid)
+
+    @OperationsMethod
+    def SetInflAffFeatures(self, sense_or_msa, spec, struct_guid=None):
+        """Replace ``MoInflAffMsa.InflFeatsOA`` (see ``SetFeatures``)."""
+        self.__RequireMsaClass(
+            sense_or_msa, "MoInflAffMsa", "SetInflAffFeatures"
+        )
+        self.SetFeatures(sense_or_msa, spec, struct_guid=struct_guid)
+
+    @OperationsMethod
+    def SetDerivFromFeatures(self, sense_or_msa, spec, struct_guid=None):
+        """Replace ``MoDerivAffMsa.FromMsFeaturesOA`` (see ``SetFeatures``)."""
+        self.__RequireMsaClass(
+            sense_or_msa, "MoDerivAffMsa", "SetDerivFromFeatures"
+        )
+        self.SetFeatures(
+            sense_or_msa, spec, slot="From", struct_guid=struct_guid
+        )
+
+    @OperationsMethod
+    def SetDerivToFeatures(self, sense_or_msa, spec, struct_guid=None):
+        """Replace ``MoDerivAffMsa.ToMsFeaturesOA`` (see ``SetFeatures``)."""
+        self.__RequireMsaClass(
+            sense_or_msa, "MoDerivAffMsa", "SetDerivToFeatures"
+        )
+        self.SetFeatures(
+            sense_or_msa, spec, slot="To", struct_guid=struct_guid
+        )
+
+    @OperationsMethod
+    def GetDerivFromStemName(self, msa_or_hvo):
+        """
+        Read ``MoDerivAffMsa.FromStemNameRA`` (the stem name a derivational
+        affix requires of its input; HCLoader.cs:1009-1011).
+
+        Returns:
+            IMoStemName | None: None when unset or the MSA is not a
+            ``MoDerivAffMsa``.
+        """
+        self._ValidateParam(msa_or_hvo, "msa_or_hvo")
+        msa = self._Resolve(msa_or_hvo, "MoMorphSynAnalysis")
+        if getattr(msa, "ClassName", None) != "MoDerivAffMsa":
+            return None
+        return concrete(msa).FromStemNameRA
+
+    @OperationsMethod
+    def SetDerivFromStemName(self, msa_or_hvo, stem_name_or_hvo_or_None):
+        """
+        Set (or clear with None) ``MoDerivAffMsa.FromStemNameRA``
+        (HCLoader.cs:1009-1011).
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``msa_or_hvo`` is None.
+            FP_ParameterError: If the MSA is not a ``MoDerivAffMsa``, or
+                the stem name is not owned by the MSA's from-POS or one of
+                its ancestors.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(msa_or_hvo, "msa_or_hvo")
+        msa = self._Resolve(msa_or_hvo, "MoMorphSynAnalysis")
+        if getattr(msa, "ClassName", None) != "MoDerivAffMsa":
+            raise FP_ParameterError(
+                "SetDerivFromStemName requires a MoDerivAffMsa; got "
+                f"{getattr(msa, 'ClassName', None)!r}."
+            )
+        deriv = concrete(msa)
+        target = self._Resolve(
+            stem_name_or_hvo_or_None, "MoStemName", allow_none=True
+        )
+        if target is not None:
+            from_pos = deriv.FromPartOfSpeechRA
+            owner = target.Owner
+            chain = set()
+            node = from_pos
+            while node is not None and getattr(node, "ClassName", None) == "PartOfSpeech":
+                chain.add(node.Hvo)
+                node = node.Owner
+            if owner is None or owner.Hvo not in chain:
+                raise FP_ParameterError(
+                    "SetDerivFromStemName: the stem name must belong to "
+                    "the MSA's from-POS or one of its ancestors."
+                )
+        with self._TransactionCM("Set derivational from-stem-name"):
+            deriv.FromStemNameRA = target
+
+    def __RequireMsaClass(self, sense_or_msa, class_name, caller):
+        """Raise FP_ParameterError unless the MSA is ``class_name``."""
+        self._ValidateParam(sense_or_msa, "sense_or_msa")
+        msa = self.__MsaForFeatures(sense_or_msa)
+        actual = getattr(msa, "ClassName", None) if msa is not None else None
+        if actual != class_name:
+            raise FP_ParameterError(
+                f"{caller} requires a {class_name}; got {actual!r}."
+            )
+
+    def __HeadFeatureTarget(self, sense_or_msa, slot):
+        """Resolve (msa, concrete_owner, prop_name) for a head-feature write."""
+        msa = self.__MsaForFeatures(sense_or_msa)
+        if msa is None:
+            raise FP_ParameterError(
+                "The sense has no morphosyntactic analysis to write "
+                "head features on."
+            )
+        concrete_owner, prop_name = self._ResolveFeatureStrucOwner(
+            msa, slot=slot
+        )
+        return msa, concrete_owner, prop_name
 
     @OperationsMethod
     def GetFeatures(self, sense_or_msa, slot=None):

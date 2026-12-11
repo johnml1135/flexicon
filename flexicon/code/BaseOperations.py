@@ -2230,6 +2230,87 @@ class BaseOperations:
             )
             return None
 
+    def _ValidatePublicFeatStrucSpec(self, spec, caller, _path="spec"):
+        """
+        Validate a ``MakeFeatStruc``-shaped spec WITHOUT mutating anything.
+
+        Pure-read pass (validate-before-mutate): every key must be a
+        feature GUID string that resolves to a feature definition
+        (FsClosedFeature, or FsComplexFeature for a nested dict), every
+        scalar value a GUID that resolves to an FsSymFeatVal owned by that
+        very feature, nested dicts the same shape; keys that differ only
+        by case are refused. Violations raise ``FP_ParameterError`` naming ``caller``
+        and the offending path. Shared by the head-feature and stem-name
+        region writers (HCLoader reads all of them through
+        ``LoadFeatureStruct``).
+        """
+        if not isinstance(spec, dict):
+            raise FP_ParameterError(
+                f"{caller}: {_path} must be a MakeFeatStruc-shaped dict "
+                f"{{feature_guid: value_guid | {{...}}}}; got "
+                f"{type(spec).__name__}"
+            )
+        seen_keys = {}
+        for feat_guid, value in spec.items():
+            where = f"{_path}[{feat_guid!r}]"
+            if not isinstance(feat_guid, str):
+                raise FP_ParameterError(
+                    f"{caller}: feature key at {_path} must be a GUID "
+                    f"string; got {feat_guid!r}"
+                )
+            folded = feat_guid.strip("{}").lower()
+            if folded in seen_keys:
+                raise FP_ParameterError(
+                    f"{caller}: feature GUID {feat_guid!r} duplicates "
+                    f"{seen_keys[folded]!r} at {_path} (GUIDs compare "
+                    "case-insensitively)"
+                )
+            seen_keys[folded] = feat_guid
+            feat_obj = self._ResolveFsByGuid(feat_guid, kind="feature")
+            if feat_obj is None:
+                raise FP_ParameterError(
+                    f"{caller}: feature GUID {feat_guid!r} does not exist "
+                    "in this project"
+                )
+            feat_class = getattr(feat_obj, "ClassName", None)
+            if feat_class not in ("FsClosedFeature", "FsComplexFeature"):
+                raise FP_ParameterError(
+                    f"{caller}: GUID {feat_guid!r} is a {feat_class}, not a "
+                    "feature definition (FsClosedFeature/FsComplexFeature)"
+                )
+            if isinstance(value, dict):
+                if feat_class != "FsComplexFeature":
+                    raise FP_ParameterError(
+                        f"{caller}: feature {feat_guid!r} is a {feat_class}; "
+                        f"a nested spec at {where} needs a complex feature"
+                    )
+                self._ValidatePublicFeatStrucSpec(value, caller, _path=where)
+                continue
+            if not isinstance(value, str):
+                raise FP_ParameterError(
+                    f"{caller}: value at {where} must be a GUID string or "
+                    f"a nested dict; got {value!r}"
+                )
+            val_obj = self._ResolveFsByGuid(value, kind="value")
+            if val_obj is None:
+                raise FP_ParameterError(
+                    f"{caller}: value GUID {value!r} for feature "
+                    f"{feat_guid!r} does not exist in this project"
+                )
+            val_class = getattr(val_obj, "ClassName", None)
+            if feat_class != "FsClosedFeature" or val_class != "FsSymFeatVal":
+                raise FP_ParameterError(
+                    f"{caller}: value GUID {value!r} is a {val_class} and "
+                    f"feature {feat_guid!r} is a {feat_class}; a scalar "
+                    "needs a symbolic value (FsSymFeatVal) of a closed feature"
+                )
+            owner = getattr(val_obj, "Owner", None)
+            if owner is None or str(owner.Guid).strip("{}").lower() != folded:
+                raise FP_ParameterError(
+                    f"{caller}: value GUID {value!r} is not a value of "
+                    f"feature {feat_guid!r}"
+                )
+
     def _CastFsFeatStruc(self, obj):
         """
         Cast ``obj`` to the concrete ``IFsFeatStruc`` LCM interface.
