@@ -101,9 +101,10 @@ grammar.xml*; they are not witnessed until a FieldWorks witness is built (epic #
 Circumfixes (the one witnessed grammar with one, `adhoc-prohibition-affix-environment-copies`, is a
 cross product of prefix and suffix allomorphs of a circumfix entry, a different mechanism from a
 process), compound rules (fx-06), head features (fx-07), stem names, metathesis, strata layout. The
-first three were scoped for fx-10 and not done: every fpc grammar that uses head features, stem
-names or compounding also needs a head-feature system and syntactic feature structures that the
-importer does not yet read, and none has a witness to check an attempt against.
+compound rules, head features and stem names were scoped for fx-10 and not done in this pull request. Head features and stem names
+need a head-feature system (`HeadFeatures`, stem names defined over feature structures) that the
+importer does not read, and no fpc grammar that uses head features, stem names or compounding has
+a FieldWorks witness to check an attempt against.
 
 Every attribute the DTD allows on a covered element is either read, mapped, or refused by named
 path (`UNMAPPED_DEFAULTS` and the `audit_attributes` catch-all in `hermitcrab_parse.py`). The offline

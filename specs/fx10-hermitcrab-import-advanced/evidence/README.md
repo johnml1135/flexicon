@@ -22,5 +22,5 @@ Refusal reasons among the 111 still-refused unwitnessed grammars (the first refu
 keyword over the survey file): strata layout 26, MPR group or feature 14, compounding rule 13, head features 10,
 metathesis 6, non-`+`/`#` boundary representation 6, circumfix output 4, optional context in a phonological rule 1,
 and 31 one-offs (17 of them refused inside a morphological rule, the rest in entries, classes and phonology). Compounding
-and head features, the constructs fx-10 was to import next, account for 23 of the 111, and
-every one of those grammars also uses head features or a syntactic feature system.
+and head features, the constructs fx-10 was to import next, account for 23 of the 111,; they were
+not started (see the report).
