@@ -14,17 +14,21 @@
 #
 
 import os
+import sys
 
 import clr
 
 clr.AddReference("System")
 import System
 
-clr.AddReference("FwUtils")
-clr.AddReference("FieldWorks")
-clr.AddReference("FwCoreDlgs")
-clr.AddReference("FwControls")
-clr.AddReference("FdoUi")
+_IS_WINDOWS = sys.platform == "win32"
+
+if _IS_WINDOWS:
+    clr.AddReference("FwUtils")
+    clr.AddReference("FieldWorks")
+    clr.AddReference("FwCoreDlgs")
+    clr.AddReference("FwControls")
+    clr.AddReference("FdoUi")
 clr.AddReference("SIL.Core")
 clr.AddReference("SIL.Core.Desktop")
 clr.AddReference("SIL.LCModel")
@@ -34,13 +38,21 @@ clr.AddReference("SIL.LCModel.Core")
 from SIL.LCModel import LcmCache, LcmSettings, LcmFileHelper
 from SIL.LCModel.Core.Cellar import CellarPropertyType as _LCMCellarPropertyType
 
-from SIL.FieldWorks import ProjectId
-from SIL.FieldWorks.Common.Controls import ProgressDialogWithTask
-from SIL.FieldWorks.Common.FwUtils import ThreadHelper
-from SIL.FieldWorks.Common.FwUtils import FwDirectoryFinder
-from SIL.FieldWorks.Common.FwUtils import FwUtils
-from SIL.FieldWorks.FdoUi import FwLcmUI
-from SIL.FieldWorks.FwCoreDlgs import ChooseLangProjectDialog
+if _IS_WINDOWS:
+    from SIL.FieldWorks import ProjectId
+    from SIL.FieldWorks.Common.Controls import ProgressDialogWithTask
+    from SIL.FieldWorks.Common.FwUtils import ThreadHelper
+    from SIL.FieldWorks.Common.FwUtils import FwDirectoryFinder
+    from SIL.FieldWorks.Common.FwUtils import FwUtils
+    from SIL.FieldWorks.FdoUi import FwLcmUI
+    from SIL.FieldWorks.FwCoreDlgs import ChooseLangProjectDialog
+else:
+    # The FieldWorks UI assemblies do not exist on Linux. The host
+    # interfaces LCM needs are Python subclasses (FLExLinuxLCM), and the
+    # WinForms progress dialog does not exist, so nothing is an instance of it.
+    from . import FLExLinuxLCM
+
+    ProgressDialogWithTask = None
 
 # Import Python mirror of CellarPropertyType constants
 from .Shared.lcm_constants import CellarPropertyType
@@ -58,7 +70,10 @@ CellarAllStringTypes = CellarStringTypes | CellarMultiStringTypes
 
 def GetListOfProjects():
     # Enumerates local projects only; network drives are not yet supported.
-    projectsPath = FwDirectoryFinder.ProjectsDirectory
+    if _IS_WINDOWS:
+        projectsPath = FwDirectoryFinder.ProjectsDirectory
+    else:
+        projectsPath = FLExLinuxLCM.GetLcmDirectories().ProjectsDirectory
     objs = os.listdir(str(projectsPath))
     projectList = []
     for dirname in objs:
@@ -106,13 +121,19 @@ def OpenProject(projectName, ui=None, progress=None):
 
     projectFileName = LcmFileHelper.GetXmlDataFileName(projectName)
 
-    projId = ProjectId(projectFileName)
+    if _IS_WINDOWS:
+        projId = ProjectId(projectFileName)
+    else:
+        projId = FLExLinuxLCM.MakeProjectId(projectFileName)
 
     if ui is None:
         ui = HeadlessLcmUI()
     if progress is None:
         progress = HeadlessThreadedProgress()
-    dirs = FwDirectoryFinder.LcmDirectories
+    if _IS_WINDOWS:
+        dirs = FwDirectoryFinder.LcmDirectories
+    else:
+        dirs = FLExLinuxLCM.GetLcmDirectories()
     settings = LcmSettings()
     # Migration should be done within FieldWorks
     settings.DisableDataMigration = True
@@ -130,5 +151,5 @@ def OpenProject(projectName, ui=None, progress=None):
             projId, "en", ui, dirs, settings, progress
         )
     finally:
-        if isinstance(progress, ProgressDialogWithTask):
+        if ProgressDialogWithTask is not None and isinstance(progress, ProgressDialogWithTask):
             progress.Dispose()

@@ -36,6 +36,13 @@ except ImportError:
 
 logger.info("Python version: %s" % sys.version)
 
+if sys.platform != "win32":
+    # Linux: pythonnet must be switched to CoreCLR before the first
+    # `import clr` (idempotent; FLExGlobals does the same).
+    from . import FLExLinuxRuntime
+
+    FLExLinuxRuntime.load_coreclr()
+
 import clr
 import System
 
@@ -44,8 +51,14 @@ from . import FLExGlobals
 
 FLExGlobals.InitialiseFWGlobals()
 
-clr.AddReference("FwUtils")
-from SIL.FieldWorks.Common.FwUtils import FwRegistryHelper, FwUtils
+_IS_WINDOWS = sys.platform == "win32"
+
+if _IS_WINDOWS:
+    clr.AddReference("FwUtils")
+    from SIL.FieldWorks.Common.FwUtils import FwRegistryHelper, FwUtils
+else:
+    # No FieldWorks UI assemblies on Linux; ICU is set up from the LCM dir.
+    from . import FLExLinuxRuntime
 
 clr.AddReference("SIL.WritingSystems")
 from SIL.WritingSystems import Sldr
@@ -58,11 +71,16 @@ def FLExInitialize():
     Initialize the Fieldworks libraries. An application should call
     this as the first thing it does.
     """
-    # [FW9] These 3 inits copied from LCMBrowser::Main()
-    logger.debug("Calling RegistryHelper.Initialize()")
-    FwRegistryHelper.Initialize()
-    logger.debug("Calling InitializeIcu()")
-    FwUtils.InitializeIcu()
+    if _IS_WINDOWS:
+        # [FW9] These 3 inits copied from LCMBrowser::Main()
+        logger.debug("Calling RegistryHelper.Initialize()")
+        FwRegistryHelper.Initialize()
+        logger.debug("Calling InitializeIcu()")
+        FwUtils.InitializeIcu()
+    else:
+        # No registry on Linux; load SIL ICU 70 from FLEXICON_LCM_DIR.
+        logger.debug("Calling FLExLinuxRuntime.init_icu_and_sldr()")
+        FLExLinuxRuntime.init_icu_and_sldr()
     # No need to access the online SLDR: Offline mode = True
     #
     # [#249] Sldr.Initialize() must NOT be wrapped in a bare `except

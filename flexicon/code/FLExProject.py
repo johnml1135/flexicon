@@ -17,7 +17,13 @@
 from . import FLExInit
 from . import FLExLCM
 
-from subprocess import Popen, DETACHED_PROCESS
+import sys
+import subprocess
+from subprocess import Popen
+
+# DETACHED_PROCESS is a Windows-only flag; it does not exist in subprocess on
+# Linux, where importing it by name fails at import time.
+DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
 from .FLExGlobals import FWExecutable
 from . import FLExGlobals
 
@@ -103,10 +109,19 @@ from SIL.LCModel.Core.KernelInterfaces import ITsString, ITsStrBldr
 from SIL.LCModel.Core.Text import TsStringUtils
 from SIL.LCModel.Utils import WorkerThreadException, ReflectionHelper
 from SIL.LCModel.Application.ApplicationServices import XmlTranslatedLists
-from SIL.FieldWorks.Common.FwUtils import (
-    StartupException,
-    FwAppArgs,
-)
+if sys.platform == "win32":
+    from SIL.FieldWorks.Common.FwUtils import (
+        StartupException,
+        FwAppArgs,
+    )
+else:
+    # FwUtils (FieldWorks) does not exist on Linux. StartupException is only
+    # raised by the FieldWorks startup path, so on Linux it is a class that is
+    # never raised; FwAppArgs builds FLEx deep links, which need FieldWorks.
+    class StartupException(Exception):
+        """Placeholder: FieldWorks' StartupException does not exist on Linux."""
+
+    FwAppArgs = None
 
 # -----------------------------------------------------------
 
@@ -124,6 +139,10 @@ def AllProjectNames():
 
 def OpenProjectInFW(projectName):
 
+    if sys.platform != "win32":
+        raise FP_ParameterError(
+            "OpenProjectInFW needs a FieldWorks install and is only available on Windows"
+        )
     Popen([FWExecutable, "-db", projectName], creationflags=DETACHED_PROCESS)
 
 
@@ -4362,6 +4381,10 @@ class FLExProject(object):
             tool = "lexiconEdit"  # Default tool is Lexicon Edit
 
         # Build the URL
+        if FwAppArgs is None:
+            raise FP_ParameterError(
+                "BuildGotoURL builds FieldWorks deep links and is only available on Windows"
+            )
         linkObj = FwAppArgs(self.project.ProjectId.Handle, tool, flexObject.Guid)
 
         return str(linkObj)

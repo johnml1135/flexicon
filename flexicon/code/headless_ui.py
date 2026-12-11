@@ -59,6 +59,7 @@ behaviour.
 """
 
 import logging
+import sys
 
 import clr
 import System
@@ -371,7 +372,24 @@ def _compile_headless_progress():
     )
 
 
+def _load_precompiled_headless_progress():
+    """
+    Linux / CoreCLR: CodeDom does not exist, so the same C# is compiled ahead
+    of time into ``Flexicon.Headless.dll`` by ``scripts/linux/publish-lcm.sh``
+    (which extracts ``_HEADLESS_PROGRESS_CS`` from this file, so the two
+    cannot drift) and loaded from ``FLEXICON_LCM_DIR``.
+    """
+    from . import FLExLinuxRuntime
+
+    FLExLinuxRuntime.add_assemblies()  # loads Flexicon.Headless.dll
+    from Flexicon.Headless import HeadlessThreadedProgress as precompiled
+
+    return precompiled
+
+
 def _load_headless_progress_class():
+    if sys.platform != "win32":
+        return _load_precompiled_headless_progress()
     _compile_headless_progress()
     # pythonnet indexes assemblies as they load, so the in-memory one is
     # importable by namespace as soon as CompileAssemblyFromSource returns.
