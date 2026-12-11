@@ -29,7 +29,7 @@ Input parts (reuse the pattern elements of ``WireRule``)::
     Seg(phoneme) | NC(natural_class) | Boundary("+")  one context
     [Seg(..), NC(..), ...]                              a sequence of contexts
     AnyPart()                                           matches any material
-    Iter(Seg(..), minimum=0, maximum=1)                 a repeated context
+    IterationPart(Seg(..), minimum=0, maximum=1)                 a repeated context
 
 Output actions (``index`` counts input parts from 0)::
 
@@ -52,7 +52,7 @@ class AnyPart:
 
 
 @dataclass(frozen=True)
-class Iter:
+class IterationPart:
     """An input part repeating one context (``IPhIterationContext``).
 
     Args:
@@ -97,5 +97,5 @@ class ModifyInput:
     natural_class: object
 
 
-__all__ = ["AnyPart", "Iter", "CopyInput", "InsertPhones", "InsertNC",
+__all__ = ["AnyPart", "IterationPart", "CopyInput", "InsertPhones", "InsertNC",
            "ModifyInput"]

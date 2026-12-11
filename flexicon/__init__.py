@@ -290,7 +290,7 @@ from .code.Shared.rule_patterns import (
 
 from .code.Shared.affix_process_spec import (
     AnyPart,
-    Iter,
+    IterationPart,
     CopyInput,
     InsertPhones,
     InsertNC,
@@ -542,7 +542,7 @@ __all__ = [
     "ReversalIndexOperations",
     "Seg",
     "AnyPart",
-    "Iter",
+    "IterationPart",
     "CopyInput",
     "InsertPhones",
     "InsertNC",

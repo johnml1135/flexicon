@@ -22,7 +22,7 @@ import flexicon.code.Lexicon.AllomorphOperations as m
 from flexicon.code.FLExProject import FP_ParameterError, FP_ReadOnlyError
 from flexicon.code.Lexicon.AllomorphOperations import AllomorphOperations
 from flexicon.code.Shared.affix_process_spec import (
-    AnyPart, CopyInput, InsertNC, InsertPhones, Iter, ModifyInput,
+    AnyPart, CopyInput, InsertNC, InsertPhones, IterationPart, ModifyInput,
 )
 from flexicon.code.Shared.morph_type_utils import _STEM_MORPH_TYPE_GUIDS
 from flexicon.code.Shared.rule_patterns import NC, Boundary, Seg
@@ -175,11 +175,12 @@ def env(monkeypatch):
         return p
     factories[m.IMoAffixProcessFactory].make = make
 
-    vowels = _obj("PhNCSegments")
+    a, i, t = _phoneme("a"), _phoneme("i"), _phoneme("t")
+    vowels = _obj("PhNCSegments", SegmentsRC=[a, i])
     voiced = _obj("PhNCFeatures")
     return SimpleNamespace(
         ops=ops, entry=entry, pool=pool, plus=plus, word=word, affix=affix,
-        a=_phoneme("a"), i=_phoneme("i"), t=_phoneme("t"),
+        a=a, i=i, t=t,
         vowels=vowels, voiced=voiced, factories=factories, project=project)
 
 
@@ -210,7 +211,7 @@ class TestCreate:
     def test_every_input_and_output_kind(self, env):
         p = env.ops.CreateAffixProcess(
             env.entry,
-            [[Seg(env.t), NC(env.vowels)], AnyPart(), Iter(Seg(env.a), 0, 2),
+            [[Seg(env.t), NC(env.vowels)], AnyPart(), IterationPart(Seg(env.a), 0, 2),
              Boundary("+"), NC(env.voiced)],
             [CopyInput(0), InsertPhones([env.i, Boundary("+")]), CopyInput(1),
              InsertNC(env.vowels), ModifyInput(2, env.voiced)],
@@ -254,7 +255,7 @@ class TestCreate:
         ("phoneme without code", lambda e: ([Seg(_phoneme(None))], [CopyInput(0)])),
         ("insert phoneme without code", lambda e: ([AnyPart()], [InsertPhones([_phoneme(None)])])),
         ("insert a class as phones", lambda e: ([AnyPart()], [InsertPhones([e.vowels])])),
-        ("bad iter bounds", lambda e: ([Iter(Seg(e.t), 2, 1)], [CopyInput(0)])),
+        ("bad iter bounds", lambda e: ([IterationPart(Seg(e.t), 2, 1)], [CopyInput(0)])),
         ("unknown element", lambda e: (["x"], [CopyInput(0)])),
         ("unknown action", lambda e: ([AnyPart()], ["x"])),
         ("late bad action", lambda e: ([AnyPart()], [CopyInput(0), InsertPhones([])])),
@@ -285,7 +286,7 @@ class TestRead:
     def test_round_trip_through_spec_types(self, env):
         p = env.ops.CreateAffixProcess(
             env.entry,
-            [[Seg(env.t), NC(env.vowels)], AnyPart(), Iter(Seg(env.a), 1, -1),
+            [[Seg(env.t), NC(env.vowels)], AnyPart(), IterationPart(Seg(env.a), 1, -1),
              Boundary("+")],
             [CopyInput(0), InsertPhones([env.i, Boundary("+")]),
              InsertNC(env.vowels), ModifyInput(2, env.voiced)],
@@ -311,7 +312,7 @@ class TestRead:
 class TestSet:
     def test_replace_both_cleans_pool(self, env):
         p = env.ops.CreateAffixProcess(
-            env.entry, [[Seg(env.t), Seg(env.a)], Iter(Seg(env.i))],
+            env.entry, [[Seg(env.t), Seg(env.a)], IterationPart(Seg(env.i))],
             [CopyInput(0), CopyInput(1)], morphType=env.affix)
         assert len(env.pool) == 3
         env.ops.SetAffixProcess(p, [AnyPart()], [CopyInput(0)])
@@ -334,12 +335,43 @@ class TestSet:
             env.ops.SetAffixProcess(p, input_parts=[Seg(env.t)])
         assert len(p.InputOS) == 2 and len(p.OutputOS) == 1
 
+    def test_input_only_keeps_valid_outputs(self, env):
+        p = env.ops.CreateAffixProcess(
+            env.entry, [AnyPart(), AnyPart()],
+            [CopyInput(0), InsertPhones([env.i, Boundary("+")]),
+             ModifyInput(1, env.voiced), InsertNC(env.vowels)],
+            morphType=env.affix)
+        before = env.ops.GetAffixProcess(p)["output"]
+        env.ops.SetAffixProcess(p, input_parts=[Seg(env.t), AnyPart()])
+        assert [x.ClassName for x in p.InputOS] == ["PhSimpleContextSeg", "PhVariable"]
+        assert env.ops.GetAffixProcess(p)["output"] == before
+        assert p.OutputOS[0].ContentRA is p.InputOS[0]
+        assert p.OutputOS[2].ContentRA is p.InputOS[1]
+
     def test_bad_output_leaves_everything(self, env):
         p = env.ops.CreateAffixProcess(
             env.entry, [[Seg(env.t), Seg(env.a)]], [CopyInput(0)], morphType=env.affix)
         with pytest.raises(FP_ParameterError):
             env.ops.SetAffixProcess(p, [AnyPart()], [CopyInput(5)])
         assert p.InputOS[0].ClassName == "PhSequenceContext" and len(env.pool) == 2
+
+
+class TestCodeTextChecks:
+    def test_boundary_without_code_text_is_refused(self, env):
+        env.plus.CodesOS.items.clear()
+        before = len(env.entry.AlternateFormsOS)
+        with pytest.raises(FP_ParameterError):
+            env.ops.CreateAffixProcess(
+                env.entry, [Boundary("+")], [CopyInput(0)], morphType=env.affix)
+        assert len(env.entry.AlternateFormsOS) == before and len(env.pool) == 0
+
+    def test_segments_class_member_without_code_text_is_refused(self, env):
+        env.vowels.SegmentsRC.append(_phoneme(""))
+        with pytest.raises(FP_ParameterError):
+            env.ops.CreateAffixProcess(
+                env.entry, [[Seg(env.t), NC(env.vowels)]], [CopyInput(0)],
+                morphType=env.affix)
+        assert len(env.pool) == 0 and not env.entry.AlternateFormsOS.items
 
 
 class TestPartsAndDelete:
@@ -376,7 +408,7 @@ class TestPartsAndDelete:
 
     def test_delete_removes_pool_members(self, env):
         p = env.ops.CreateAffixProcess(
-            env.entry, [[Seg(env.t), Seg(env.a)], Iter(Seg(env.i))],
+            env.entry, [[Seg(env.t), Seg(env.a)], IterationPart(Seg(env.i))],
             [CopyInput(0)], morphType=env.affix)
         assert len(env.pool) == 3
         env.ops.Delete(p)

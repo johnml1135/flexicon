@@ -70,7 +70,7 @@ Targets 4.14.0.
   `MoveAffixProcessPart`, `RemoveAffixProcessPart` and `MoveAlternate` for
   `MoAffixProcess` allomorphs (reduplication, infixation, truncation). The
   input is a list of parts (`Seg`/`NC`/`Boundary`, a list for a sequence,
-  `AnyPart`, `Iter`); the output is a list of `CopyInput`, `InsertPhones`,
+  `AnyPart`, `IterationPart`); the output is a list of `CopyInput`, `InsertPhones`,
   `InsertNC` and `ModifyInput` actions, the four kinds HermitCrab's loader
   reads. Everything is validated before the first write (missing input part,
   empty insert, word boundary, alpha-variable constraint, non-feature class

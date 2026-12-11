@@ -59,7 +59,7 @@ def _guids(objs):
 @pytest.mark.live_phase("Allomorph", "add")
 def test_reduplication_and_infix_processes_round_trip(live_runtime):
     from flexicon import (FLExProject, FP_ParameterError, Seg, NC, Boundary,
-                          AnyPart, Iter, CopyInput, InsertPhones, InsertNC,
+                          AnyPart, IterationPart, CopyInput, InsertPhones, InsertNC,
                           ModifyInput, cast_to_concrete)
 
     projects = live_runtime
@@ -92,7 +92,7 @@ def test_reduplication_and_infix_processes_round_trip(live_runtime):
         # sequence and an iteration part so every kind is exercised.
         infix = ops.CreateAffixProcess(
             infix_entry,
-            [[Seg(t), NC(vowels)], AnyPart(), Iter(Seg(a), 0, 2),
+            [[Seg(t), NC(vowels)], AnyPart(), IterationPart(Seg(a), 0, 2),
              Boundary("+")],
             [CopyInput(0), InsertPhones([i, Boundary("+")]), CopyInput(1),
              InsertNC(vowels), ModifyInput(2, voiced)],
@@ -188,8 +188,24 @@ def test_reduplication_and_infix_processes_round_trip(live_runtime):
         assert entry.AlternateFormsOS.Count == n_forms + 1
         ops.MoveAlternate(extra, 0)
         assert entry.AlternateFormsOS[0].Guid == extra.Guid
+        # input-only replacement keeps the outputs (rebuilt on the new input)
+        ops.SetAffixProcess(extra, [AnyPart(), AnyPart()],
+                            [CopyInput(0), InsertPhones([i]), ModifyInput(1, voiced)])
+        kept_before = ops.GetAffixProcess(extra)["output"]
+        ops.SetAffixProcess(extra, input_parts=[Seg(t), AnyPart()])
+        kept_after = ops.GetAffixProcess(extra)
+        assert [type(p).__name__ for p in kept_after["input"]] == ["Seg", "AnyPart"]
+        assert [type(p).__name__ for p in kept_after["output"]] == \
+            ["CopyInput", "InsertPhones", "ModifyInput"]
+        assert kept_after["output"][0].index == 0
+        assert kept_after["output"][2].index == 1
+        assert kept_after["output"][1].items[0].Guid == i_g
+        assert kept_after["output"][2].natural_class.Guid == voiced_g
+        assert [type(p).__name__ for p in kept_before] == \
+            [type(p).__name__ for p in kept_after["output"]]
         ops.Delete(extra)
         assert entry.AlternateFormsOS.Count == n_forms
+        assert reopened.lp.PhonologicalDataOA.ContextsOS.Count == pool
 
         # replace input and output together
         ops.SetAffixProcess(infix, [AnyPart(), Seg(i)], [CopyInput(1), CopyInput(0)])

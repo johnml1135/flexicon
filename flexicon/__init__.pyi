@@ -183,7 +183,7 @@ from .code.Shared.string_utils import (
 
 from .code.Shared.affix_process_spec import (
     AnyPart,
-    Iter,
+    IterationPart,
     CopyInput,
     InsertPhones,
     InsertNC,
@@ -411,7 +411,7 @@ __all__ = [
     "ReversalIndexOperations",
     "Seg",
     "AnyPart",
-    "Iter",
+    "IterationPart",
     "CopyInput",
     "InsertPhones",
     "InsertNC",

@@ -95,7 +95,7 @@ from ..Shared.object_resolution import concrete
 
 from ..Shared.rule_patterns import Seg, NC, Boundary
 from ..Shared.affix_process_spec import (
-    AnyPart, Iter, CopyInput, InsertPhones, InsertNC, ModifyInput,
+    AnyPart, IterationPart, CopyInput, InsertPhones, InsertNC, ModifyInput,
 )
 
 # Import wrapper classes
@@ -2348,17 +2348,28 @@ class AllomorphOperations(BaseOperations):
 
         Everything is validated before anything is written: an unresolvable
         phoneme, class or boundary marker, a word-boundary context, an
-        alpha-variable constraint, an output naming an input part that does
+        alpha-variable constraint, a boundary marker or a phoneme in a
+        ``PhNCSegments`` class with no code text (HermitCrab would reject
+        them), an output naming an input part that does
         not exist, an empty ``InsertPhones``, or a ``ModifyInput`` whose
         class is not feature-based raises ``FP_ParameterError`` and leaves
         the entry untouched.
+
+        Notes:
+            The word boundary is refused because HermitCrab cannot load it as
+            a context (HCLoader.cs 2397-2409): it fails at the top level or
+            in an iteration, and inside a sequence the member is skipped, so
+            the author's intent would be lost silently. The ``ModifyInput``
+            refusal of a non-feature class is a semantic choice of this API
+            (a modification is a set of feature values); HCLoader itself
+            would accept any natural class there (1458-1465).
 
         Args:
             entry_or_hvo: The ILexEntry (or HVO) that will own the process.
             input_parts (list): Input parts; see
                 ``flexicon.code.Shared.affix_process_spec``: ``Seg`` / ``NC``
                 / ``Boundary`` (one context), a list of those (a sequence),
-                ``AnyPart()``, or ``Iter(element, minimum, maximum)``.
+                ``AnyPart()``, or ``IterationPart(element, minimum, maximum)``.
             output_parts (list): Output actions: ``CopyInput(i)``,
                 ``InsertPhones([...])``, ``InsertNC(nc)``,
                 ``ModifyInput(i, feature_nc)``; ``i`` counts input parts
@@ -2421,7 +2432,7 @@ class AllomorphOperations(BaseOperations):
         Returns:
             dict: ``{"input": [...], "output": [...]}`` using the same spec
             types as ``CreateAffixProcess`` (``Seg``/``NC``/``Boundary``,
-            lists for sequences, ``AnyPart``, ``Iter``; ``CopyInput``,
+            lists for sequences, ``AnyPart``, ``IterationPart``; ``CopyInput``,
             ``InsertPhones``, ``InsertNC``, ``ModifyInput``). A part whose
             context is unset reads back with ``None`` in it, as HCLoader
             would skip or reject it.
@@ -2444,10 +2455,14 @@ class AllomorphOperations(BaseOperations):
         """
         Replace an affix process's input and/or output.
 
-        ``None`` leaves that side unchanged. Output actions are validated
-        against the input that will exist afterwards, so replacing only the
-        input is refused if the kept output names a part that would be gone.
-        All validation precedes the first write.
+        ``None`` leaves that side unchanged. Replacing only the input
+        rebuilds the existing output actions against the new input parts
+        (same actions, same order; CopyInput/ModifyInput point at the new
+        parts by index). Output actions are validated against the input that
+        will exist afterwards, so replacing only the input is refused if a
+        kept action names a part that would be gone. All validation and
+        reading of kept outputs precede the first write; the write is
+        all-or-nothing.
 
         Raises:
             FP_ReadOnlyError: If the project is not write enabled.
@@ -2470,14 +2485,17 @@ class AllomorphOperations(BaseOperations):
             kept = [self.__ReadOutputPart(m, [int(p.Hvo) for p in process.InputOS])
                     for m in process.OutputOS]
             self.__CheckKeptOutputs(kept, n_input)
-            plan_out = None
+            # Keep the outputs: re-plan the read-back specs against the new
+            # input (before any write), rebuild them after the replacement.
+            plan_out = self.__PlanOutputParts(kept, n_input) \
+                if plan_in is not None else None
         else:
             plan_out = self.__PlanOutputParts(output_parts, n_input)
 
         with self._TransactionCM("Set affix process"):
             if plan_in is not None:
                 # Outputs hold references into the input: clear them first
-                # (they are rebuilt below, or refused above if kept).
+                # (they are rebuilt below from the new or the kept specs).
                 pool_members = self.__AffixProcessPoolMembers(process)
                 self.__ClearOwningSequence(process.OutputOS)
                 self.__ClearOwningSequence(process.InputOS)
@@ -2641,12 +2659,12 @@ class AllomorphOperations(BaseOperations):
             slot = f"input_parts[{i}]"
             if isinstance(part, AnyPart):
                 plan.append(("var",))
-            elif isinstance(part, Iter):
+            elif isinstance(part, IterationPart):
                 if not isinstance(part.minimum, int) or not isinstance(part.maximum, int) \
                         or part.minimum < 0 or part.maximum < -1 \
                         or (part.maximum != -1 and part.maximum < part.minimum):
                     raise FP_ParameterError(
-                        f"{slot}: Iter minimum must be >= 0 and maximum -1 or "
+                        f"{slot}: IterationPart minimum must be >= 0 and maximum -1 or "
                         f">= minimum (got {part.minimum!r}, {part.maximum!r}).")
                 plan.append(("iter", part.minimum, part.maximum,
                              self.__PlanContext(part.element, slot + ".element")))
@@ -2684,9 +2702,18 @@ class AllomorphOperations(BaseOperations):
                     "2794-2822) and would fail.")
             nc = self._Resolve(elem.natural_class, "PhNaturalClass")
             self.__RequireClass(nc, ("PhNCSegments", "PhNCFeatures"), slot)
+            if nc.ClassName == "PhNCSegments":
+                # HCLoader rejects the class if a member has no code text
+                # (TryLoadNaturalClass, HCLoader.cs 2845-2855).
+                for k, seg in enumerate(concrete(nc).SegmentsRC):
+                    self.__RequireCodeText(seg, f"{slot} (segment {k})")
             return ("nc", nc)
         if isinstance(elem, Boundary):
-            return ("bdry", self.__FindAffixBoundary(elem.marker, slot))
+            marker = self.__FindAffixBoundary(elem.marker, slot)
+            # No code text: absent from HCLoader's character table, so the
+            # input part is unloadable (HCLoader.cs 2747-2757, 1407).
+            self.__RequireCodeText(marker, slot)
+            return ("bdry", marker)
         raise FP_ParameterError(
             f"{slot}: expected Seg, NC or Boundary, got {type(elem).__name__}.")
 
@@ -2701,6 +2728,9 @@ class AllomorphOperations(BaseOperations):
             elif isinstance(act, ModifyInput):
                 idx = self.__CheckInputIndex(act.index, n_input, slot)
                 nc = self._Resolve(act.natural_class, "PhNaturalClass")
+                # A semantic choice: HCLoader would accept any natural class
+                # here (HCLoader.cs 1458-1465); a modification is a set of
+                # feature values, which only PhNCFeatures carries.
                 self.__RequireClass(
                     nc, ("PhNCFeatures",), slot + ".natural_class",
                     "ModifyInput needs a feature-based natural class "
@@ -2800,8 +2830,10 @@ class AllomorphOperations(BaseOperations):
         if found.Guid == LangProjectTags.kguidPhRuleWordBdry:
             raise FP_ParameterError(
                 f"{slot}: the word boundary cannot be used in an affix "
-                "process: HCLoader treats it as an unloadable context "
-                "(HCLoader.cs 2381-2394).")
+                "process: HCLoader cannot load it as a context (HCLoader.cs "
+                "2397-2409), so it fails at the top level or in an iteration, "
+                "and is silently dropped inside a sequence (a failed member "
+                "is skipped, 2377-2379), losing what was authored.")
         return found
 
     def __RequireAffixProcess(self, allomorph_or_hvo, method_name):
@@ -2956,7 +2988,7 @@ class AllomorphOperations(BaseOperations):
         if name == "PhIterationContext":
             it = concrete(part)
             member = it.MemberRA
-            return Iter(self.__ReadContext(member) if member is not None else None,
+            return IterationPart(self.__ReadContext(member) if member is not None else None,
                         int(it.Minimum), int(it.Maximum))
         return self.__ReadContext(part)
 
