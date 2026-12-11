@@ -1819,7 +1819,8 @@ class PhonologicalRuleOperations(BaseOperations):
                 "cannot hold rule features."
             )
         for feat in feats.PossibilitiesOS:
-            target = getattr(feat, "ItemRA", None)
+            # PossibilitiesOS yields ICmPossibility; ItemRA lives on the concrete type.
+            target = getattr(concrete(feat), "ItemRA", None)
             if target is not None and target.Guid == obj.Guid:
                 return feat
         self._EnsureWriteEnabled()
