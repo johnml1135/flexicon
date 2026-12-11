@@ -2230,6 +2230,49 @@ class BaseOperations:
             )
             return None
 
+    def _ValidatePublicFeatStrucSpec(self, spec, caller, _path="spec"):
+        """
+        Validate a ``MakeFeatStruc``-shaped spec WITHOUT mutating anything.
+
+        Pure-read pass (validate-before-mutate): every key must be a
+        feature GUID string that resolves in this project, every value a
+        value GUID string that resolves or a nested dict of the same
+        shape. Violations raise ``FP_ParameterError`` naming ``caller``
+        and the offending path. Shared by the head-feature and stem-name
+        region writers (HCLoader reads all of them through
+        ``LoadFeatureStruct``).
+        """
+        if not isinstance(spec, dict):
+            raise FP_ParameterError(
+                f"{caller}: {_path} must be a MakeFeatStruc-shaped dict "
+                f"{{feature_guid: value_guid | {{...}}}}; got "
+                f"{type(spec).__name__}"
+            )
+        for feat_guid, value in spec.items():
+            where = f"{_path}[{feat_guid!r}]"
+            if not isinstance(feat_guid, str):
+                raise FP_ParameterError(
+                    f"{caller}: feature key at {_path} must be a GUID "
+                    f"string; got {feat_guid!r}"
+                )
+            if self._ResolveFsByGuid(feat_guid, kind="feature") is None:
+                raise FP_ParameterError(
+                    f"{caller}: feature GUID {feat_guid!r} does not exist "
+                    "in this project"
+                )
+            if isinstance(value, dict):
+                self._ValidatePublicFeatStrucSpec(value, caller, _path=where)
+            elif not isinstance(value, str):
+                raise FP_ParameterError(
+                    f"{caller}: value at {where} must be a GUID string or "
+                    f"a nested dict; got {value!r}"
+                )
+            elif self._ResolveFsByGuid(value, kind="value") is None:
+                raise FP_ParameterError(
+                    f"{caller}: value GUID {value!r} for feature "
+                    f"{feat_guid!r} does not exist in this project"
+                )
+
     def _CastFsFeatStruc(self, obj):
         """
         Cast ``obj`` to the concrete ``IFsFeatStruc`` LCM interface.

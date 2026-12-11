@@ -19,6 +19,9 @@ from SIL.LCModel import (
     ILexEntryRepository,
     IMoInflAffixSlot,  # kept for liblcm contract scan
     IMoInflAffixSlotFactory,
+    IMoStemNameFactory,
+    IFsFeatStrucFactory,
+    IFsClosedValueFactory,
     IPartOfSpeech,  # kept for liblcm contract scan
     IPartOfSpeechFactory,
 )
@@ -45,6 +48,7 @@ from .affix_slot import AffixSlot
 from ..Shared.catalog import parse_etic_catalog
 from ..Shared.catalog_backed import CatalogBackedMixin
 from ..Shared.object_resolution import concrete
+from ..Shared.feature_struc_utils import c4_to_feat_struc_spec, feat_struc_spec_to_c4
 
 
 class POSOperations(BaseOperations, CatalogBackedMixin):
@@ -1056,6 +1060,290 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
 
         regions = getattr(stem_name, "RegionsOC", None)
         return regions.Count if regions else 0
+
+    # --- Stem-name writers (HCLoader.cs:219-236 reads every stem name) ---
+
+    @OperationsMethod
+    def CreateStemName(self, pos_or_hvo, name, abbreviation=None, regions=None):
+        """
+        Create an ``IMoStemName`` on a part of speech.
+
+        HCLoader.cs:219-236 turns every stem name into a Hermit Crab
+        ``StemName`` whose regions are its non-empty ``RegionsOC`` feature
+        structures; a stem name with no non-empty region is dropped.
+
+        Args:
+            pos_or_hvo: The IPartOfSpeech object or HVO that will own it.
+            name (str): Name, written in the analysis writing system.
+            abbreviation (str, optional): Abbreviation (analysis WS).
+            regions (list of dict, optional): ``MakeFeatStruc``-shaped
+                specs (``{feature_guid: value_guid}``), one new region each.
+
+        Returns:
+            IMoStemName: The new stem name, attached to
+            ``IPartOfSpeech.StemNamesOC``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If pos_or_hvo or name is None.
+            FP_ParameterError: If name is empty, or a region spec is
+                malformed or names an unknown feature/value GUID
+                (validated before anything is written).
+
+        Example:
+            >>> verb = project.POS.Find("Verb")
+            >>> tense = project.InflectionFeatures.Find("tense")
+            >>> past, pres = project.InflectionFeatures.FeatureGetValues(tense)
+            >>> sn = project.POS.CreateStemName(verb, "short", regions=[
+            ...     {str(tense.Guid): str(past.Guid)},
+            ...     {str(tense.Guid): str(pres.Guid)}])
+
+        See Also:
+            AddStemNameRegion, DeleteStemName, Allomorphs.SetStemName
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(pos_or_hvo, "pos_or_hvo")
+        self._ValidateParam(name, "name")
+        if not str(name).strip():
+            raise FP_ParameterError("Name cannot be empty")
+        pos = self._Resolve(pos_or_hvo, "PartOfSpeech")
+        regions = list(regions or [])
+        for spec in regions:
+            self._ValidatePublicFeatStrucSpec(spec, "CreateStemName")
+
+        wsHandle = self.project.project.DefaultAnalWs
+        factory = self.project.project.ServiceLocator.GetService(
+            IMoStemNameFactory
+        )
+        with self._TransactionCM(f"Create stem name '{name}'"):
+            stem_name = factory.Create()
+            # Attach before property writes (ownership rule).
+            pos.StemNamesOC.Add(stem_name)
+            stem_name.Name.set_String(
+                wsHandle, TsStringUtils.MakeString(name, wsHandle)
+            )
+            if abbreviation:
+                stem_name.Abbreviation.set_String(
+                    wsHandle, TsStringUtils.MakeString(abbreviation, wsHandle)
+                )
+            for spec in regions:
+                self.__NewRegion(stem_name, spec)
+            return stem_name
+
+    @OperationsMethod
+    def SetStemNameText(self, stem_name_or_hvo, name, wsHandle=None):
+        """
+        Set the name text of a stem name (``IMoStemName.Name``).
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If an argument is None.
+            FP_ParameterError: If name is empty.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(stem_name_or_hvo, "stem_name_or_hvo")
+        self._ValidateParam(name, "name")
+        if not str(name).strip():
+            raise FP_ParameterError("Name cannot be empty")
+        stem_name = self._Resolve(stem_name_or_hvo, "MoStemName")
+        wsHandle = self.__WSHandle(wsHandle)
+        with self._TransactionCM("Set stem name text"):
+            stem_name.Name.set_String(
+                wsHandle, TsStringUtils.MakeString(name, wsHandle)
+            )
+
+    @OperationsMethod
+    def SetStemNameAbbreviation(self, stem_name_or_hvo, abbreviation, wsHandle=None):
+        """
+        Set the abbreviation of a stem name (``IMoStemName.Abbreviation``).
+        An empty string clears it.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If an argument is None.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(stem_name_or_hvo, "stem_name_or_hvo")
+        self._ValidateParam(abbreviation, "abbreviation")
+        stem_name = self._Resolve(stem_name_or_hvo, "MoStemName")
+        wsHandle = self.__WSHandle(wsHandle)
+        with self._TransactionCM("Set stem name abbreviation"):
+            stem_name.Abbreviation.set_String(
+                wsHandle, TsStringUtils.MakeString(abbreviation, wsHandle)
+            )
+
+    @OperationsMethod
+    def DeleteStemName(self, stem_name_or_hvo):
+        """
+        Delete a stem name and its regions.
+
+        LCM clears every reference to it (allomorph ``StemNameRA``, MSA
+        ``FromStemNameRA``) as part of the delete.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If stem_name_or_hvo is None.
+            FP_ParameterError: If it does not resolve to an IMoStemName or
+                has no owning part of speech.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(stem_name_or_hvo, "stem_name_or_hvo")
+        stem_name = self._Resolve(stem_name_or_hvo, "MoStemName")
+        owner = stem_name.Owner
+        if owner is None or getattr(owner, "ClassName", None) != "PartOfSpeech":
+            raise FP_ParameterError("Stem name has no owning part of speech")
+        pos = self._Resolve(owner, "PartOfSpeech")
+        with self._TransactionCM("Delete stem name"):
+            pos.StemNamesOC.Remove(stem_name)
+
+    @OperationsMethod
+    def GetStemNameRegions(self, stem_name_or_hvo):
+        """
+        Read the regions of a stem name.
+
+        Returns:
+            list: One ``MakeFeatStruc``-shaped spec dict per region, in
+            ``RegionsOC`` order (``{}`` for an empty region).
+        """
+        self._ValidateParam(stem_name_or_hvo, "stem_name_or_hvo")
+        stem_name = self._Resolve(stem_name_or_hvo, "MoStemName")
+        return [
+            c4_to_feat_struc_spec(self._GetFeatureStruc(region))
+            for region in stem_name.RegionsOC
+        ]
+
+    @OperationsMethod
+    def AddStemNameRegion(self, stem_name_or_hvo, spec):
+        """
+        Add a region (an ``IFsFeatStruc``) to a stem name's ``RegionsOC``.
+
+        Args:
+            stem_name_or_hvo: The IMoStemName object or HVO.
+            spec (dict): ``{feature_guid: value_guid | {nested}}``.
+
+        Returns:
+            IFsFeatStruc: The new region.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If an argument is None.
+            FP_ParameterError: If the spec is malformed or names an
+                unknown feature/value GUID (validated before writing).
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(stem_name_or_hvo, "stem_name_or_hvo")
+        self._ValidateParam(spec, "spec")
+        stem_name = self._Resolve(stem_name_or_hvo, "MoStemName")
+        self._ValidatePublicFeatStrucSpec(spec, "AddStemNameRegion")
+        with self._TransactionCM("Add stem name region"):
+            return self.__NewRegion(stem_name, spec)
+
+    @OperationsMethod
+    def RemoveStemNameRegion(self, stem_name_or_hvo, index):
+        """
+        Remove the region at ``index`` from a stem name.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If an argument is None.
+            FP_ParameterError: If index is out of range.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(stem_name_or_hvo, "stem_name_or_hvo")
+        self._ValidateParam(index, "index")
+        stem_name = self._Resolve(stem_name_or_hvo, "MoStemName")
+        regions = list(stem_name.RegionsOC)
+        if not isinstance(index, int) or not 0 <= index < len(regions):
+            raise FP_ParameterError(
+                f"index {index!r} out of range (0..{len(regions) - 1})"
+            )
+        with self._TransactionCM("Remove stem name region"):
+            stem_name.RegionsOC.Remove(regions[index])
+
+    @OperationsMethod
+    def SetStemNameRegions(self, stem_name_or_hvo, specs):
+        """
+        Replace all regions of a stem name with ``specs`` (a list of
+        ``MakeFeatStruc``-shaped dicts). All specs are validated before
+        any existing region is removed.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(stem_name_or_hvo, "stem_name_or_hvo")
+        self._ValidateParam(specs, "specs")
+        stem_name = self._Resolve(stem_name_or_hvo, "MoStemName")
+        specs = list(specs)
+        for spec in specs:
+            self._ValidatePublicFeatStrucSpec(spec, "SetStemNameRegions")
+        with self._TransactionCM("Set stem name regions"):
+            for region in list(stem_name.RegionsOC):
+                stem_name.RegionsOC.Remove(region)
+            for spec in specs:
+                self.__NewRegion(stem_name, spec)
+
+    def __NewRegion(self, stem_name, spec):
+        """Create, attach, then populate one region (ownership-first)."""
+        factory = self.project.project.ServiceLocator.GetService(
+            IFsFeatStrucFactory
+        )
+        cv_factory = self.project.project.ServiceLocator.GetService(
+            IFsClosedValueFactory
+        )
+        region = factory.Create()
+        stem_name.RegionsOC.Add(region)
+        struct = self._CastFsFeatStruc(region)
+        self._ApplyFeatureStrucSpecMap(
+            struct, feat_struc_spec_to_c4(spec), "raise",
+            f"stem name region ({stem_name.Guid})", cv_factory,
+        )
+        return struct
+
+    @OperationsMethod
+    def GetDefaultInflectionClass(self, pos_or_hvo):
+        """
+        Read ``IPartOfSpeech.DefaultInflectionClassRA`` (the class HCLoader
+        falls back to for MSAs with none; HCLoader.cs:2687-2689).
+
+        Returns:
+            IMoInflClass | None
+        """
+        self._ValidateParam(pos_or_hvo, "pos_or_hvo")
+        pos = self._Resolve(pos_or_hvo, "PartOfSpeech")
+        return pos.DefaultInflectionClassRA
+
+    @OperationsMethod
+    def SetDefaultInflectionClass(self, pos_or_hvo, infl_class_or_hvo_or_None):
+        """
+        Set (or clear with None) ``DefaultInflectionClassRA``. The class
+        must belong to the POS or one of its ancestors.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If pos_or_hvo is None.
+            FP_ParameterError: If the class is not an IMoInflClass of the
+                POS or an ancestor POS.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(pos_or_hvo, "pos_or_hvo")
+        pos = self._Resolve(pos_or_hvo, "PartOfSpeech")
+        target = self._Resolve(
+            infl_class_or_hvo_or_None, "MoInflClass", allow_none=True
+        )
+        if target is not None:
+            node = target.Owner
+            while node is not None and getattr(node, "ClassName", None) == "MoInflClass":
+                node = node.Owner
+            ancestors = set()
+            cur = pos
+            while cur is not None and getattr(cur, "ClassName", None) == "PartOfSpeech":
+                ancestors.add(cur.Hvo)
+                cur = cur.Owner
+            if node is None or node.Hvo not in ancestors:
+                raise FP_ParameterError(
+                    "SetDefaultInflectionClass: the inflection class must "
+                    "belong to the part of speech or one of its ancestors."
+                )
+        with self._TransactionCM("Set default inflection class"):
+            pos.DefaultInflectionClassRA = target
 
     @wrap_enumerable
     @OperationsMethod
