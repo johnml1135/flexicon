@@ -15,6 +15,14 @@ Targets 4.14.0.
 
 ### Added
 
+- **Compound rule authoring.** `MorphRules.CreateCompoundRule` now creates the
+  left, right and result MSAs HermitCrab's loader needs (it previously made a
+  rule with no MSAs, which `HCLoader` cannot load) and takes `head_last`,
+  `left_pos`/`right_pos`/`result_pos`, `linker` and head / non-head production
+  restrictions. New: `SetCompoundMsa`, `GetCompoundMsa`, `GetCompoundMsaInfo`,
+  `SetHeadLast`/`GetHeadLast`, `Set/GetHeadProdRestrictions`,
+  `Set/GetNonHeadProdRestrictions`, `SetLinker`/`GetLinker`, and the `CLEAR`
+  sentinel.
 - **Linux support.** flexicon now runs on Linux without a FieldWorks install:
   pythonnet on CoreCLR with the net8 build of SIL.LCModel, selected by
   `sys.platform`. Build the runtime directory with
