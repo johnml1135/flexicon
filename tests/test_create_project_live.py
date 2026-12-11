@@ -77,7 +77,6 @@ def test_create_seed_parameters_save_reopen_read_back(live_runtime):
 
         # Create works on what used to be a blank project.
         phoneme = project.Phonemes.Create("p")
-        project.Phonemes.AddCode(phoneme, "p")
 
         project.ParserParameters.SetParameters(
             hc={"MaxRoots": 3, "NoDefaultCompounding": True, "Strata": "r1 r2"},
