@@ -442,12 +442,12 @@ class MorphRuleOperations(BaseOperations):
 
         # Resolve everything before the bracket opens.
         pos = {
-            "left": self.__ResolvePos(left_pos),
-            "right": self.__ResolvePos(right_pos),
-            "result": self.__ResolvePos(result_pos),
+            "left": self.__PosFor(left_pos),
+            "right": self.__PosFor(right_pos),
+            "result": self.__PosFor(result_pos),
         }
-        head_pr = self.__ResolveProdRestrictions(head_prod_restrictions)
-        nonhead_pr = self.__ResolveProdRestrictions(nonhead_prod_restrictions)
+        head_pr = self.__ProdRestrictionsFor(head_prod_restrictions)
+        nonhead_pr = self.__ProdRestrictionsFor(nonhead_prod_restrictions)
 
         wsHandle = self.project.project.DefaultAnalWs
 
@@ -626,9 +626,9 @@ class MorphRuleOperations(BaseOperations):
         self._ValidateParam(rule_or_hvo, "rule_or_hvo")
         rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
         self.__CheckSide(rule, which)
-        pos = self.__ResolvePos(part_of_speech)
-        icl = self.__ResolveInflClass(inflection_class)
-        prs = self.__ResolveProdRestrictions(prod_restrictions)
+        pos = self.__PosFor(part_of_speech)
+        icl = self.__InflClassFor(inflection_class)
+        prs = self.__ProdRestrictionsFor(prod_restrictions)
         with self._TransactionCM("Set compound rule MSA"):
             msa = self.__MsaFor(rule, which)
             if msa is None:
@@ -700,7 +700,7 @@ class MorphRuleOperations(BaseOperations):
         self._ValidateParam(rule_or_hvo, "rule_or_hvo")
         self._ValidateParam(features, "features")
         rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
-        items = self.__ResolveProdRestrictions(features)
+        items = self.__ProdRestrictionsFor(features)
         with self._TransactionCM("Set compound head production restrictions"):
             self.__SetProdRestrictions(rule, "head", items)
 
@@ -718,7 +718,7 @@ class MorphRuleOperations(BaseOperations):
         self._ValidateParam(rule_or_hvo, "rule_or_hvo")
         self._ValidateParam(features, "features")
         rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
-        items = self.__ResolveProdRestrictions(features)
+        items = self.__ProdRestrictionsFor(features)
         with self._TransactionCM("Set compound non-head production restrictions"):
             self.__SetProdRestrictions(rule, "nonhead", items)
 
@@ -1886,28 +1886,29 @@ class MorphRuleOperations(BaseOperations):
 
     def __NewCompoundMsa(self, rule, which):
         """Create a MoStemMsa and attach it to ``rule`` on ``which``."""
-        msa = self.project.project.ServiceLocator.GetService(IMoStemMsaFactory).Create()
-        if which == "left":
-            rule.LeftMsaOA = msa
-        elif which == "right":
-            rule.RightMsaOA = msa
-        elif rule.ClassName == "MoEndoCompound":
-            rule.OverridingMsaOA = msa
-        else:
-            rule.ToMsaOA = msa
-        return msa
+        with self._TransactionCM("Create compound rule MSA"):
+            msa = self.project.project.ServiceLocator.GetService(IMoStemMsaFactory).Create()
+            if which == "left":
+                rule.LeftMsaOA = msa
+            elif which == "right":
+                rule.RightMsaOA = msa
+            elif rule.ClassName == "MoEndoCompound":
+                rule.OverridingMsaOA = msa
+            else:
+                rule.ToMsaOA = msa
+            return msa
 
-    def __ResolvePos(self, pos):
+    def __PosFor(self, pos):
         if pos is None or pos is CLEAR:
             return None
         return self._Resolve(pos, "PartOfSpeech")
 
-    def __ResolveInflClass(self, icl):
+    def __InflClassFor(self, icl):
         if icl is None or icl is CLEAR:
             return None
         return self._Resolve(icl, "MoInflClass")
 
-    def __ResolveProdRestrictions(self, features):
+    def __ProdRestrictionsFor(self, features):
         """Resolve a list of exception features; None stays None.
 
         A string is looked up by name among ProdRestrictOA; any other item
@@ -1942,9 +1943,10 @@ class MorphRuleOperations(BaseOperations):
         return out
 
     def __ReplaceRC(self, rc, items):
-        rc.Clear()
-        for it in items:
-            rc.Add(it)
+        with self._TransactionCM("Replace reference collection"):
+            rc.Clear()
+            for it in items:
+                rc.Add(it)
 
     def __HeadSide(self, rule, role):
         """Which MSA ("left"/"right") holds the head or non-head set."""
@@ -1974,21 +1976,22 @@ class MorphRuleOperations(BaseOperations):
 
     def __WriteLinker(self, rule, form, wsHandle):
         """Set the linker text, creating the owned form if needed."""
-        ws = self.__VernWS(wsHandle)
-        linker = rule.LinkerOA
-        if linker is None:
-            # MoForm initialisation casts its owner to ILexEntry (live probe,
-            # 2026-12-11: InvalidCastException when the owner is the rule), so
-            # a new form cannot be created directly under a compound rule.
-            # Create it under a throwaway entry, move it to the rule, delete
-            # the entry; all inside the caller's unit of work.
-            sl = self.project.project.ServiceLocator
-            temp_entry = sl.GetService(ILexEntryFactory).Create()
-            linker = sl.GetService(IMoAffixAllomorphFactory).Create()
-            temp_entry.LexemeFormOA = linker
-            rule.LinkerOA = linker
-            temp_entry.Delete()
-        linker.Form.set_String(ws, TsStringUtils.MakeString(form, ws))
+        with self._TransactionCM("Write compound rule linker"):
+            ws = self.__VernWS(wsHandle)
+            linker = rule.LinkerOA
+            if linker is None:
+                # MoForm initialisation casts its owner to ILexEntry (live probe,
+                # 2026-12-11: InvalidCastException when the owner is the rule), so
+                # a new form cannot be created directly under a compound rule.
+                # Create it under a throwaway entry, move it to the rule, delete
+                # the entry; all inside the caller's unit of work.
+                sl = self.project.project.ServiceLocator
+                temp_entry = sl.GetService(ILexEntryFactory).Create()
+                linker = sl.GetService(IMoAffixAllomorphFactory).Create()
+                temp_entry.LexemeFormOA = linker
+                rule.LinkerOA = linker
+                temp_entry.Delete()
+            linker.Form.set_String(ws, TsStringUtils.MakeString(form, ws))
 
     def __WSHandle(self, wsHandle):
         """Get writing system handle, defaulting to analysis WS."""
