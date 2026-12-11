@@ -2953,8 +2953,10 @@ class AllomorphOperations(BaseOperations):
         return found
 
     def __RemovePoolMembers(self, members):
+        if not members:
+            return
         phon = self.project.lp.PhonologicalDataOA
-        if phon is None or not members:
+        if phon is None:
             return
         pool = self._Members(phon, "ContextsOS")
         with self._TransactionCM("Remove affix process pool members"):
