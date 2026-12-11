@@ -72,6 +72,7 @@ def _rule(cls):
 
 @pytest.fixture
 def env(monkeypatch):
+    temp_deleted = []
     efs = [SimpleNamespace(Hvo=50, ClassName="CmPossibility", n="irr"),
            SimpleNamespace(Hvo=51, ClassName="CmPossibility", n="reg")]
     by_iface = {
@@ -80,6 +81,9 @@ def env(monkeypatch):
         m.IMoStemMsaFactory: _Factory(_msa),
         m.IMoAffixAllomorphFactory: _Factory(
             lambda: SimpleNamespace(Form=_MS())),
+        m.ILexEntryFactory: _Factory(lambda: SimpleNamespace(
+            LexemeFormOA=None, deleted=False,
+            Delete=lambda: temp_deleted.append(1))),
     }
     morph = SimpleNamespace(
         CompoundRulesOS=_RC(),
@@ -103,7 +107,8 @@ def env(monkeypatch):
     monkeypatch.setattr(m, "TsStringUtils", SimpleNamespace(
         MakeString=lambda t, ws: t))
     monkeypatch.setattr(m, "ITsString", lambda s: SimpleNamespace(Text=s))
-    return SimpleNamespace(ops=ops, project=project, morph=morph, efs=efs)
+    return SimpleNamespace(ops=ops, project=project, morph=morph, efs=efs,
+                           temp_deleted=temp_deleted)
 
 
 def _pos(n):
@@ -245,6 +250,7 @@ class TestLinker:
         assert env.ops.GetLinker(r) is None
         env.ops.SetLinker(r, "o")
         assert env.ops.GetLinker(r) == "o"
+        assert env.temp_deleted == [1]  # throwaway owner entry removed
         first = r.LinkerOA
         env.ops.SetLinker(r, "i")
         assert env.ops.GetLinker(r) == "i"

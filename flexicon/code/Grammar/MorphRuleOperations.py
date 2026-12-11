@@ -46,6 +46,7 @@ from SIL.LCModel import (
     IMoExoCompoundFactory,
     IMoStemMsaFactory,
     IMoAffixAllomorphFactory,
+    ILexEntryFactory,
     IMoInflAffixTemplateFactory,
     IMoAdhocProhibGrFactory,
     IMoMorphAdhocProhibFactory,
@@ -1976,9 +1977,17 @@ class MorphRuleOperations(BaseOperations):
         ws = self.__VernWS(wsHandle)
         linker = rule.LinkerOA
         if linker is None:
-            linker = self.project.project.ServiceLocator.GetService(
-                IMoAffixAllomorphFactory).Create()
+            # MoForm initialisation casts its owner to ILexEntry (live probe,
+            # 2026-12-11: InvalidCastException when the owner is the rule), so
+            # a new form cannot be created directly under a compound rule.
+            # Create it under a throwaway entry, move it to the rule, delete
+            # the entry; all inside the caller's unit of work.
+            sl = self.project.project.ServiceLocator
+            temp_entry = sl.GetService(ILexEntryFactory).Create()
+            linker = sl.GetService(IMoAffixAllomorphFactory).Create()
+            temp_entry.LexemeFormOA = linker
             rule.LinkerOA = linker
+            temp_entry.Delete()
         linker.Form.set_String(ws, TsStringUtils.MakeString(form, ws))
 
     def __WSHandle(self, wsHandle):
