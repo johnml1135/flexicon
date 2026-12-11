@@ -329,7 +329,8 @@ class _Parser:
         self.parse_features(lang, m)
         self.parse_mpr(lang, m)
 
-        strata = (lang.find("Strata") or ET.Element("Strata")).findall("Stratum")
+        strata_el = lang.find("Strata")
+        strata = strata_el.findall("Stratum") if strata_el is not None else []
         stratum = self.pick_stratum(lang, strata)
         m_table = self.table_of(lang, stratum)
         self.parse_table(m_table, m)
