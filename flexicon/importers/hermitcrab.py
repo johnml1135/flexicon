@@ -1,0 +1,412 @@
+#
+#   hermitcrab.py
+#
+#   Module: hermitcrab
+#           ImportHermitCrabGrammar: builds a new FieldWorks project from a
+#           HermitCrabInput grammar.xml through flexicon's own API (no raw
+#           LCM). This is the authoring logic for building fieldworks-parser-
+#           conformance witnesses with flexicon.
+#
+#           Command line: python -m flexicon.importers.hermitcrab
+#                         <grammar.xml> <projects-dir> [--name NAME]
+#           Exit 0 imported, 1 usage, 7 refused (named construct, nothing
+#           written), 2 import failed (project removed).
+#
+#   Platform: Python.NET
+#             FieldWorks Version 9+
+#
+#   Copyright 2026
+#
+
+"""
+Import a HermitCrab ``grammar.xml`` into a new FieldWorks project.
+
+The grammar is parsed and validated first (``hermitcrab_parse``); every
+unsupported construct is a ``HermitCrabImportRefusal`` naming its element path,
+raised before the project exists. The import is all or nothing: if writing
+fails part-way the half-made project folder is deleted.
+
+Example::
+
+    from flexicon.importers.hermitcrab import ImportHermitCrabGrammar
+    report = ImportHermitCrabGrammar("grammar.xml", "/tmp/Projects", "MyGrammar")
+    print(report["counts"])
+"""
+
+import logging
+import os
+import shutil
+import sys
+
+from .hermitcrab_parse import (ADJACENCY, HermitCrabImportRefusal, affix_form,
+                               env_abbreviation, parse_grammar)
+
+logger = logging.getLogger(__name__)
+
+# Exit codes of the command line, as xample-projector's `author`.
+EXIT_OK, EXIT_USAGE, EXIT_FAILED, EXIT_REFUSED = 0, 1, 2, 7
+
+
+def _env_text(env, nc_abbrev, seg_rep):
+    """FieldWorks environment text ("/ [C] _ #") for a parsed environment."""
+    def term(t):
+        text = "[%s]" % nc_abbrev[t.nc] if t.nc is not None else seg_rep[t.seg]
+        return "(%s)" % text if t.optional else text
+
+    def side(terms, anchored, left):
+        toks = [term(t) for t in terms]
+        if not anchored:
+            return " ".join(toks)
+        if not toks:
+            return "#"
+        if left:
+            toks[0] = "#" + toks[0]
+        else:
+            toks[-1] = toks[-1] + "#"
+        return " ".join(toks)
+
+    left = side(env.left, env.left_anchored, True)
+    right = side(env.right, env.right_anchored, False)
+    text = "/ "
+    if left:
+        text += left + " "
+    text += "_"
+    if right:
+        text += " " + right
+    return text
+
+
+class _Importer:
+    def __init__(self, project, model):
+        from flexicon import Boundary, NC, Seg
+        self.Boundary, self.NC, self.Seg = Boundary, NC, Seg
+        self.p = project
+        self.m = model
+        self.guids = {}
+        self.counts = {}
+        self.pos = {}
+        self.feat = {}
+        self.sym = {}
+        self.seg = {}
+        self.nc = {}
+        self.mpr = {}
+        self.msa = {}        # morpheme id (entry / rule) -> MSA
+        self.allo = {}       # allomorph / subrule id -> IMoForm
+        self.slots = {}      # rule id -> [slot objects]
+        self.nc_abbrev = {c.id: env_abbreviation(c.name)
+                          for c in list(model.seg_classes) + list(model.feat_classes)}
+        self.seg_rep = {s.id: s.representations[0] for s in model.phonemes}
+
+    def note(self, ident, obj, kind):
+        if ident is not None:
+            self.guids[ident] = str(obj.Guid)
+        self.counts[kind] = self.counts.get(kind, 0) + 1
+
+    # ---------------------------------------------------------- phonology
+    def build_pos_and_features(self):
+        for ident, name in self.m.pos:
+            self.pos[ident] = self.p.POS.Create(name, name)
+            self.note(ident, self.pos[ident], "PartOfSpeech")
+        for f in self.m.features:
+            feat = self.p.PhonFeatures.Create(f.name, f.name)
+            self.feat[f.id] = feat
+            self.note(f.id, feat, "FsClosedFeature")
+            for sid, text in f.symbols:
+                val = self.p.PhonFeatures.CreateValue(feat, text, text)
+                self.sym[sid] = val
+                self.note(sid, val, "FsSymFeatVal")
+        for ident, text in self.m.mpr:
+            feat = self.p.InflectionFeatures.ExceptionFeatureCreate(text)
+            self.mpr[ident] = feat
+            self.note(ident, feat, "ProdRestrict")
+
+    def build_phonemes(self):
+        self.p.Phonemes.EnsurePhonemeSet()
+        self.p.Phonemes.EnsureBoundaryMarkers()
+        for ph in self.m.phonemes:
+            obj = self.p.Phonemes.Create(ph.representations[0])
+            for extra in ph.representations[1:]:
+                self.p.Phonemes.AddCode(obj, extra)
+            if ph.values:
+                self.p.PhonFeatures.MakeFeatStruc(
+                    [(self.feat[f], self.sym[s]) for f, s in ph.values], owner=obj)
+            self.seg[ph.id] = obj
+            self.note(ph.id, obj, "PhPhoneme")
+        marks = {}
+        for ident, rep in self.m.boundaries:
+            marks[ident] = rep
+        for ident, rep in self.m.boundaries:
+            # The well-known markers are seeded by CreateProject / EnsureBoundaryMarkers.
+            self.counts["PhBdryMarker"] = self.counts.get("PhBdryMarker", 0) + 1
+        for c in self.m.seg_classes:
+            nc = self.p.NaturalClasses.Create(c.name, env_abbreviation(c.name))
+            for sid in c.segment_ids:
+                self.p.NaturalClasses.AddPhoneme(nc, self.seg[sid])
+            self.nc[c.id] = nc
+            self.note(c.id, nc, "PhNCSegments")
+        for c in self.m.feat_classes:
+            nc = self.p.NaturalClasses.CreateFeatureBased(
+                c.name, env_abbreviation(c.name),
+                specs=[(self.feat[f], self.sym[s]) for f, s in c.values])
+            self.nc[c.id] = nc
+            self.note(c.id, nc, "PhNCFeatures")
+
+    def pattern(self, ctxs, constraint):
+        out = []
+        for c in ctxs:
+            if c.kind == "seg":
+                out.append(self.Seg(self.seg[c.seg]))
+            elif c.kind == "bdry":
+                out.append(self.Boundary("+"))
+            else:
+                out.append(self.NC(self.nc[c.nc],
+                                   plus=tuple(constraint(v) for v in c.plus),
+                                   minus=tuple(constraint(v) for v in c.minus)))
+        return out
+
+    def side(self, template, left, constraint):
+        if template is None:
+            return None
+        items = self.pattern(template.contexts, constraint)
+        if template.initial:
+            items.insert(0, self.Boundary("#"))
+        if template.final:
+            items.append(self.Boundary("#"))
+        return items
+
+    def build_phon_rules(self):
+        ops = self.p.PhonRules
+        for r in self.m.phon_rules:
+            rule = ops.Create(r.name)
+            ops.SetDirection(rule, {"leftToRightIterative": 0,
+                                    "rightToLeftIterative": 1,
+                                    "simultaneous": 2}[r.order])
+            constraints = {}
+            fvars = {v.id: v.feature_id for v in r.variables}
+
+            def constraint(vid, constraints=constraints, fvars=fvars):
+                fid = fvars[vid]
+                if fid not in constraints:
+                    constraints[fid] = ops.MakeConstraint(self.feat[fid])
+                return constraints[fid]
+
+            inp = self.pattern(r.input, constraint)
+            for i, s in enumerate(r.subrules):
+                kw = dict(
+                    output_change=self.pattern(s.output, constraint),
+                    left_context=self.side(s.left, True, constraint),
+                    right_context=self.side(s.right, False, constraint))
+                if i == 0:
+                    ops.WireRule(rule, input_pattern=inp or None, **kw)
+                else:
+                    ops.AddSubrule(rule, **kw)
+                if s.pos_ids or s.required_mpr or s.excluded_mpr:
+                    ops.SetSubruleConstraints(
+                        rule, i,
+                        input_poses=[self.pos[x] for x in s.pos_ids],
+                        required_features=[self.mpr[x] for x in s.required_mpr],
+                        excluded_features=[self.mpr[x] for x in s.excluded_mpr])
+            self.note(r.id, rule, "PhRegularRule")
+
+    # ------------------------------------------------------------ lexicon
+    def environment(self, env):
+        e = self.p.Environments.Create("env%d" % (self.counts.get("PhEnvironment", 0) + 1))
+        self.p.Environments.SetStringRepresentation(
+            e, _env_text(env, self.nc_abbrev, self.seg_rep))
+        self.counts["PhEnvironment"] = self.counts.get("PhEnvironment", 0) + 1
+        return e
+
+    def attach_envs(self, form, envs):
+        for env in envs:
+            self.p.Allomorphs.AddPhoneEnv(form, self.environment(env))
+
+    def build_templates(self):
+        for t in self.m.templates:
+            pos = self.pos[t.pos_id]
+            tmpl = self.p.MorphRules.CreateAffixTemplate(pos, t.name)
+            self.note(t.name, tmpl, "MoInflAffixTemplate")
+            for s in t.slots:
+                slot = self.p.POS.CreateAffixSlot(pos, s.name, optional=s.optional)
+                # HCLoader lists suffix slots in order and prefix slots outermost
+                # first, so a prefix slot goes in at the front.
+                self.p.MorphRules.AddSlotToTemplate(
+                    tmpl, slot, "prefix" if s.prefix else "suffix",
+                    index=0 if s.prefix else None)
+                self.note(s.name, slot, "MoInflAffixSlot")
+                for rid in s.rule_ids:
+                    self.slots.setdefault(rid, []).append(slot)
+
+    def sense_of(self, entry, gloss):
+        sense = self.p.LexEntry.GetSenses(entry)[0]
+        self.p.Senses.SetGloss(sense, gloss)
+        return sense
+
+    def build_affix_rules(self):
+        for rule in self.m.morph_rules.values():
+            prefix = rule.subrules[0].prefix
+            gloss = rule.gloss or rule.morpheme_id or rule.id
+            subs = rule.subrules
+            forms = [affix_form(s.shape, prefix) for s in subs]
+            # HCLoader emits alternate forms before the lexeme form, so the LAST
+            # subrule is the lexeme form and the earlier ones alternates in order.
+            kind = "prefix" if prefix else "suffix"
+            entry = self.p.LexEntry.Create(forms[-1], kind)
+            sense = self.sense_of(entry, gloss)
+            pos = self.pos.get(rule.required_pos)
+            if rule.derivational:
+                msa = self.p.MSA.CreateDerivAff(
+                    sense, pos, self.pos.get(rule.output_pos))
+            else:
+                msa = self.p.MSA.CreateInflAff(sense, pos, self.slots.get(rule.id))
+            for mid in subs[0].required_mpr:
+                self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "from")
+            self.msa[rule.id] = msa
+            lexeme = entry.LexemeFormOA
+            for i, s in enumerate(subs):
+                if i == len(subs) - 1:
+                    form = lexeme
+                else:
+                    form = self.p.Allomorphs.Create(entry, forms[i], kind)
+                    self.note(s.id, form, "MoAffixAllomorph")
+                self.attach_envs(form, s.environments)
+                self.allo[s.id] = form
+            self.note(rule.id, entry, "LexEntry")
+            self.note(subs[-1].id, lexeme, "MoAffixAllomorph")
+
+    def build_entries(self):
+        for e in self.m.entries:
+            gloss = e.gloss or e.morpheme_id or e.id
+            last = e.allomorphs[-1]
+            entry = self.p.LexEntry.Create(last.shape, "stem")
+            sense = self.sense_of(entry, gloss)
+            msa = self.p.MSA.CreateStem(sense, self.pos.get(e.pos_id))
+            for mid in e.mpr_ids:
+                self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "from")
+            self.msa[e.id] = msa
+            for a in e.allomorphs[:-1]:
+                form = self.p.Allomorphs.Create(entry, a.shape, "stem")
+                self.attach_envs(form, a.environments)
+                self.allo[a.id] = form
+                self.note(a.id, form, "MoStemAllomorph")
+            self.attach_envs(entry.LexemeFormOA, last.environments)
+            self.allo[last.id] = entry.LexemeFormOA
+            self.note(last.id, entry.LexemeFormOA, "MoStemAllomorph")
+            self.note(e.id, entry, "LexEntry")
+
+    def build_cooccurrence(self):
+        for i, c in enumerate(self.m.morpheme_co):
+            ph = self.p.MorphRules.CreateAdhocProhibition(
+                "Morpheme", items=[self.msa[x] for x in [c.primary] + c.others],
+                adjacency=ADJACENCY[c.adjacency], disabled=not c.active)
+            self.note("morphemeCoOccurrence[%d]" % i, ph, "MoMorphAdhocProhib")
+        for i, c in enumerate(self.m.allomorph_co):
+            ph = self.p.MorphRules.CreateAdhocProhibition(
+                "Allomorph", items=[self.allo[x] for x in [c.primary] + c.others],
+                adjacency=ADJACENCY[c.adjacency], disabled=not c.active)
+            self.note("allomorphCoOccurrence[%d]" % i, ph, "MoAlloAdhocProhib")
+
+    def build_parameters(self):
+        self.p.ParserParameters.SetParameters(
+            hc={"NoDefaultCompounding": True, "AcceptUnspecifiedGraphemes": False})
+
+    def run(self):
+        self.build_pos_and_features()
+        self.build_phonemes()
+        self.build_phon_rules()
+        self.build_templates()
+        self.build_affix_rules()
+        self.build_entries()
+        self.build_cooccurrence()
+        self.build_parameters()
+
+
+def ImportHermitCrabGrammar(grammar_xml_path, project_dir, name,
+                            vernacular_ws="en", analysis_ws="en"):
+    """
+    Create a FieldWorks project ``<project_dir>/<name>/<name>.fwdata`` from a
+    HermitCrabInput ``grammar.xml``.
+
+    Args:
+        grammar_xml_path (str): The grammar.xml (HermitCrabInput DTD).
+        project_dir (str): The Projects folder to create the project in.
+        name (str): Project name (folder and file stem).
+        vernacular_ws (str): Default vernacular writing system tag.
+        analysis_ws (str): Default analysis writing system tag.
+
+    Returns:
+        dict: ``{"project": fwdata path, "name": str, "counts": {class: n},
+        "guid_map": {grammar id: guid}, "unmapped": [str]}``. ``guid_map`` is the
+        shape ``verify-parity --guid-map`` reads.
+
+    Raises:
+        HermitCrabImportRefusal: An unsupported construct (its message starts
+            with the element path). Nothing was written.
+        Exception: Any failure while writing; the half-made project folder has
+            been deleted.
+
+    Example:
+        >>> report = ImportHermitCrabGrammar("grammar.xml", "/tmp/Projects", "G")
+        >>> report["counts"]["PhPhoneme"]
+        4
+
+    Notes:
+        Strata layouts, metathesis rules, circumfix and other affix-process
+        outputs, head features, stem names, compounding rules and enclitics are
+        refused by name; see ``docs/HERMITCRAB_IMPORT.md``.
+    """
+    from flexicon import FLExProject
+    from flexicon.code import FLExInit
+
+    model = parse_grammar(grammar_xml_path)       # refusals happen here, before any write
+    FLExInit.FLExInitialize()
+    folder = os.path.join(project_dir, name)
+    existed = os.path.exists(folder)
+    project = FLExProject.CreateProject(
+        name, project_dir, vernacular_ws=vernacular_ws, analysis_ws=analysis_ws)
+    try:
+        imp = _Importer(project, model)
+        imp.run()
+    except BaseException:
+        try:
+            project.CloseProject()
+        finally:
+            if not existed:
+                shutil.rmtree(folder, ignore_errors=True)
+        raise
+    path = os.path.join(folder, name + ".fwdata")
+    project.CloseProject()
+    return {"project": path, "name": name, "counts": imp.counts,
+            "guid_map": imp.guids, "unmapped": list(model.unmapped)}
+
+
+def main(argv=None):
+    import argparse
+    import json
+    ap = argparse.ArgumentParser(prog="python -m flexicon.importers.hermitcrab")
+    ap.add_argument("grammar_xml")
+    ap.add_argument("out_dir", help="the Projects folder to create the project in")
+    ap.add_argument("--name", help="project name (default: the grammar's folder name)")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return EXIT_USAGE if e.code else EXIT_OK
+    name = args.name or os.path.basename(
+        os.path.dirname(os.path.abspath(args.grammar_xml))) or "HermitCrabImport"
+    try:
+        report = ImportHermitCrabGrammar(args.grammar_xml, args.out_dir, name)
+    except HermitCrabImportRefusal as e:
+        print("REFUSED %s" % e, file=sys.stderr)
+        return EXIT_REFUSED
+    except Exception as e:  # noqa: BLE001 - report and exit non-zero
+        print("FAILED %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        return EXIT_FAILED
+    out = os.path.join(args.out_dir, name, "author-response.json")
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump({"guidMap": report["guid_map"], "authored": report["counts"],
+                   "unmapped": report["unmapped"]}, fh, indent=1)
+    print("OK %s" % report["project"])
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

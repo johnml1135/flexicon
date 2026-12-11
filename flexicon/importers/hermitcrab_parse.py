@@ -504,7 +504,7 @@ class _Parser:
             if not reps:
                 self.refuse(el, "no Representation")
             m.phonemes.append(Phoneme(ident, reps, self.feature_values(el, m)))
-        null_bdry = [["^0"], ["*0"], ["&0"], ["∅"]]
+        null_bdry = [["^0", "*0", "&0", "\u2205"]]
         for el in table.findall("BoundaryDefinitions/BoundaryDefinition"):
             ident = el.get("id")
             self.register(el, ident, "BoundaryDefinition")
