@@ -13,6 +13,7 @@
 from typing import Any, Optional, Iterator, Union, List
 from .Grammar.POSOperations import POSOperations
 from .Grammar.PhonemeOperations import PhonemeOperations
+from .Grammar.ParserParametersOperations import ParserParametersOperations
 from .Grammar.NaturalClassOperations import NaturalClassOperations
 from .Grammar.EnvironmentOperations import EnvironmentOperations
 from .Grammar.AllomorphOperations import AllomorphOperations
@@ -106,6 +107,8 @@ class FLExProject:
     def POS(self) -> POSOperations: ...
     @property
     def Phonemes(self) -> PhonemeOperations: ...
+    @property
+    def ParserParameters(self) -> ParserParametersOperations: ...
     @property
     def NaturalClasses(self) -> NaturalClassOperations: ...
     @property
@@ -224,6 +227,16 @@ class FLExProject:
     # Lifecycle methods
     def OpenProject(self, projectName: str, writeEnabled: bool = False) -> None: ...
     def CloseProject(self, save: bool = True) -> None: ...
+    @classmethod
+    def CreateProject(
+        cls,
+        name: str,
+        directory: Optional[str] = None,
+        vernacular_ws: str = "en",
+        analysis_ws: str = "en",
+        ui: Any = None,
+        progress: Any = None,
+    ) -> "FLExProject": ...
 
     # Attach a facade to a project the HOST already opened. `donor` is
     # duck-typed -- under real FLExTools it is a flexlibs FLExProject, which

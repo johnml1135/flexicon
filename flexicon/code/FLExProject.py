@@ -32,6 +32,7 @@ from .exceptions import (
     FP_FileNotFoundError,
     FP_FileLockedError,
     FP_FieldWorksNotFoundError,
+    FP_ProjectExistsError,
     FP_MigrationRequired,
     FP_RuntimeError,
     FP_ReadOnlyError,
@@ -489,6 +490,106 @@ class FLExProject(object):
             # Phase 2 behavior: no envelope; each UndoableOperation wraps its own task
             logging.getLogger(__name__).debug("OpenProject: undoable mode enabled")
             # Nothing to do here; BeginUndoTask called per-operation by UndoableOperation
+
+    @classmethod
+    def CreateProject(
+        cls,
+        name,
+        directory=None,
+        vernacular_ws="en",
+        analysis_ws="en",
+        ui=None,
+        progress=None,
+    ):
+        """
+        Create a new blank project and return it **open and write-enabled**.
+
+        The project is made at ``<directory>/<name>/<name>.fwdata`` with the
+        two default writing systems, and is seeded with what HermitCrab and
+        ``Phonemes.Create`` need and a blank LCM project lacks: a default
+        phoneme set, the morpheme ('+') and word ('#') boundary markers, and a
+        ``ParserParameters`` string. It is saved before it is reopened, so a
+        crash after this returns cannot leave an unopenable stub. Works on
+        Windows (FieldWorks 9) and Linux (see ``docs/LINUX.md``).
+
+        Created with ``LcmCache.CreateCacheWithNewBlankLangProj``; FieldWorks'
+        own New Project dialog uses the template-based
+        ``LcmCache.CreateNewLangProj`` (needs FieldWorks' Templates folder).
+        See ``FLExLCM.CreateBlankProject``.
+
+        Args:
+            name (str): Project name; also the folder and file stem. May not
+                contain path separators or ``<>:"|?*``.
+            directory (str): Projects folder. Default: FieldWorks' projects
+                folder (Windows) or ``FLEXICON_PROJECTS_DIR`` (Linux).
+            vernacular_ws (str): BCP 47 tag of the default vernacular writing
+                system. Default ``"en"``.
+            analysis_ws (str): BCP 47 tag of the default analysis writing
+                system. Default ``"en"``.
+            ui: Optional ``ILcmUI``; default ``HeadlessLcmUI()``.
+            progress: Optional ``IThreadedProgress`` for the reopen; default
+                headless.
+
+        Returns:
+            FLExProject: the new project, opened with ``writeEnabled=True``.
+                Close it with ``CloseProject()``.
+
+        Raises:
+            FP_ParameterError: ``name`` is empty or has illegal characters, or
+                a writing-system tag is empty.
+            FP_ProjectExistsError: the project folder or file already exists.
+                Nothing is overwritten.
+            FP_ProjectError: LCM could not create the project.
+
+        Example:
+            >>> project = FLExProject.CreateProject(
+            ...     "MyGrammar", vernacular_ws="swh", analysis_ws="en")
+            >>> project.Phonemes.Create("p")
+            >>> project.ParserParameters.SetParameters(hc={"MaxRoots": 3})
+            >>> project.CloseProject()
+        """
+        import shutil
+
+        if not isinstance(name, str) or not name.strip():
+            raise FP_ParameterError("Project name cannot be empty")
+        if (
+            name != name.strip()
+            or name in (".", "..")
+            or any(c in name for c in '/\\<>:"|?*')
+            or any(ord(c) < 32 for c in name)
+        ):
+            raise FP_ParameterError(
+                "Project name %r has leading/trailing spaces or characters "
+                'that are not allowed in a project name (/ \\ < > : " | ? *)' % name
+            )
+        for label, tag in (("vernacular_ws", vernacular_ws), ("analysis_ws", analysis_ws)):
+            if not isinstance(tag, str) or not tag.strip():
+                raise FP_ParameterError("%s cannot be empty" % label)
+
+        projects_dir = str(directory) if directory else FLExLCM.DefaultProjectsDirectory()
+        folder = os.path.join(projects_dir, name)
+        path = os.path.join(folder, name + ".fwdata")
+        if os.path.exists(folder) or os.path.exists(path):
+            raise FP_ProjectExistsError(path)
+
+        os.makedirs(folder)
+        try:
+            try:
+                FLExLCM.CreateBlankProject(path, analysis_ws, vernacular_ws, ui)
+            except Exception as e:
+                raise FP_ProjectError("Could not create project %s: %s" % (path, e))
+            if not os.path.isfile(path) or os.path.getsize(path) < 1000:
+                raise FP_ProjectError(
+                    "Project %s was created but nothing was saved to disk" % path
+                )
+        except BaseException:
+            # Do not leave a ghost folder (issue #48): we created it.
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+        project = cls()
+        project.OpenProject(path, writeEnabled=True, ui=ui, progress=progress)
+        return project
 
     @classmethod
     def FromOpenProject(cls, donor) -> "FLExProject":
@@ -2075,6 +2176,23 @@ class FLExProject(object):
 
             self._phoneme_ops = PhonemeOperations(self)
         return self._phoneme_ops
+
+    @property
+    def ParserParameters(self):
+        """
+        Access to the project's parser parameters (HermitCrab / XAmple).
+
+        Returns:
+            ParserParametersOperations: ``GetParameters()`` and ``SetParameters()``.
+
+        Example:
+            >>> project.ParserParameters.SetParameters(hc={"MaxRoots": 3})
+        """
+        if "_parser_parameters_ops" not in self.__dict__:
+            from .Grammar.ParserParametersOperations import ParserParametersOperations
+
+            self._parser_parameters_ops = ParserParametersOperations(self)
+        return self._parser_parameters_ops
 
     @property
     def NaturalClasses(self):
