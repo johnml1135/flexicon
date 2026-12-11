@@ -62,6 +62,7 @@ from ..FLExProject import (
     FP_ParameterError,
     FP_ReadOnlyError,  # noqa: F401  -- raised by _EnsureWriteEnabled
 )
+from ..Shared.morph_type_utils import find_morph_type
 from ..Shared.object_resolution import concrete
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ CLEAR = _Clear()
 
 # The three MSAs of a compound rule, by the name callers use. "result" is
 # MoEndoCompound.OverridingMsaOA or MoExoCompound.ToMsaOA (what HCLoader
-# reads as the output category: HCLoader.cs 1925-1928 and 1981-1984).
+# reads as the output category: HCLoader.cs 1923-1924 and 1981-1984).
 _COMPOUND_MSA_SIDES = ("left", "right", "result")
 
 # IMoInflAffixTemplate reference sequences. clr reflection on
@@ -448,6 +449,8 @@ class MorphRuleOperations(BaseOperations):
         }
         head_pr = self.__ProdRestrictionsFor(head_prod_restrictions)
         nonhead_pr = self.__ProdRestrictionsFor(nonhead_prod_restrictions)
+        if linker:
+            self.__LinkerMorphType()  # refuse before anything is created
 
         wsHandle = self.project.project.DefaultAnalWs
 
@@ -529,7 +532,7 @@ class MorphRuleOperations(BaseOperations):
         Notes:
             Production restrictions are stored per side (left / right); the
             head / non-head views (``GetHeadProdRestrictions``) follow this
-            flag, as HCLoader does (HCLoader.cs 1896-1919).
+            flag, as HCLoader does (HCLoader.cs 1897-1919).
 
         See Also:
             GetHeadLast
@@ -597,7 +600,7 @@ class MorphRuleOperations(BaseOperations):
 
         Creates the MSA if the rule lacks it. Arguments left as None are
         unchanged; pass ``CLEAR`` to remove the part of speech or inflection
-        class, or ``[]`` to clear the production restrictions.
+        class, or ``CLEAR`` / ``[]`` to clear the production restrictions.
 
         Args:
             rule_or_hvo: The compound rule (or HVO).
@@ -605,7 +608,7 @@ class MorphRuleOperations(BaseOperations):
             part_of_speech: IPartOfSpeech, HVO or GUID.
             inflection_class: IMoInflClass, HVO or GUID. On the result MSA
                 this becomes the compound's inflection-class MPR feature in
-                HermitCrab (HCLoader.cs 1952-1953, 2013-2014, 2041-2042).
+                HermitCrab (HCLoader.cs 1949-1950, 2010-2011, 2037-2038).
             prod_restrictions: Exception features (ICmPossibility, HVO, GUID or
                 name) required of this member; see ``SetHeadProdRestrictions``
                 for head / non-head addressing.
@@ -763,10 +766,22 @@ class MorphRuleOperations(BaseOperations):
 
         Notes:
             HCLoader does not read LinkerOA: it always inserts the "+"
-            boundary between members (HCLoader.cs 1957, 2018, 2045), so a
+            boundary between members (HCLoader.cs 1956, 2017, 2044), so a
             linker has no effect on HermitCrab output today. It is written
             because FieldWorks stores it and other consumers (FLEx UI) show
             it.
+
+            Workaround, not a FLEx-UI path: ``MoForm`` initialisation casts
+            its owner to ``ILexEntry``, so a form cannot be created directly
+            under a rule (InvalidCastException, live probe 2026-12-11). The
+            linker is created under a throwaway ``LexEntry``, moved to
+            ``rule.LinkerOA`` (ownership moves), and the entry is deleted in
+            a ``finally``, all inside one unit of work. No cleaner LCM API
+            was found (see CHANGELOG). The form's ``MorphTypeRA`` is set to
+            "infixing interfix", the morph type FieldWorks defines for an
+            element joining two parts; FieldWorks' own UI has no linker
+            editor in this tree to copy, so that choice is unverified
+            against a FLEx-authored compound.
 
         See Also:
             GetLinker
@@ -1627,6 +1642,10 @@ class MorphRuleOperations(BaseOperations):
             - Simple properties copied: Name, Description (MultiString)
             - Reference property copied: StratumRA
             - Boolean properties copied: Disabled, HeadLast, Final (where applicable)
+            - A compound rule is copied complete: its left, right and result
+              MSAs (part of speech, inflection class, production
+              restrictions) and its linker (a new linker object) are copied,
+              so the duplicate loads in HermitCrab
             - deep=True for affix templates copies PrefixSlotsRS, SuffixSlotsRS,
               ProcliticSlotsRS, EncliticSlotsRS (references to existing slot objects)
 
@@ -1696,6 +1715,24 @@ class MorphRuleOperations(BaseOperations):
                 self._Members(morph_data, "CompoundRulesOS").insert_after(source, duplicate)
             else:
                 morph_data.CompoundRulesOS.Add(duplicate)
+
+            # A rule without its three MSAs cannot be loaded by HermitCrab,
+            # so the copy gets them, filled from the source's.
+            for side in _COMPOUND_MSA_SIDES:
+                new_msa = self.__NewCompoundMsa(duplicate, side)
+                old_msa = self.__MsaFor(source, side)
+                if old_msa is None:
+                    continue
+                if old_msa.PartOfSpeechRA is not None:
+                    new_msa.PartOfSpeechRA = old_msa.PartOfSpeechRA
+                if old_msa.InflectionClassRA is not None:
+                    new_msa.InflectionClassRA = old_msa.InflectionClassRA
+                for restriction in old_msa.ProdRestrictRC:
+                    new_msa.ProdRestrictRC.Add(restriction)
+            if source.LinkerOA is not None:
+                new_linker = self.__NewLinker(
+                    duplicate, source.LinkerOA.MorphTypeRA)
+                new_linker.Form.CopyAlternatives(source.LinkerOA.Form)
 
             return duplicate
 
@@ -1916,6 +1953,8 @@ class MorphRuleOperations(BaseOperations):
         """
         if features is None:
             return None
+        if features is CLEAR:
+            return []
         morph_data = self.project.lp.MorphologicalDataOA
         plist = None if morph_data is None else morph_data.ProdRestrictOA
         members = {} if plist is None else {
@@ -1974,23 +2013,52 @@ class MorphRuleOperations(BaseOperations):
         return self.project._FLExProject__WSHandle(
             wsHandle, self.project.project.DefaultVernWs)
 
+    def __LinkerMorphType(self):
+        """The morph type a compound linker carries ("infixing interfix").
+
+        FieldWorks defines the interfix morph types for elements that join
+        two parts (MorphTypeSwapLogic.cs, GUID 18d9b1c3-b5b6-4c07-b92c-
+        2fe1d2281bd4); the model types Linker as a MoAffixForm
+        (MasterFieldWorksModel7.0.xml). Resolved by name, as
+        LexEntryOperations does.
+        """
+        mt = find_morph_type(self.project, "infixing interfix")
+        if mt is None:
+            raise FP_ParameterError(
+                "This project has no 'infixing interfix' morph type, which a "
+                "compound linker needs; restore the default morph types."
+            )
+        return mt
+
+    def __NewLinker(self, rule, morph_type=None):
+        """Create an owned linker (MoAffixAllomorph) on ``rule`` and return it."""
+        with self._TransactionCM("Create compound rule linker"):
+            if morph_type is None:
+                morph_type = self.__LinkerMorphType()
+            # MoForm initialisation casts its owner to ILexEntry (live probe,
+            # 2026-12-11: InvalidCastException when the owner is the rule), so
+            # a new form cannot be created directly under a compound rule.
+            # Create it under a throwaway entry, move it to the rule, delete
+            # the entry; all inside the caller's unit of work. The finally
+            # removes the entry even if a step in between raises.
+            sl = self.project.project.ServiceLocator
+            temp_entry = sl.GetService(ILexEntryFactory).Create()
+            try:
+                linker = sl.GetService(IMoAffixAllomorphFactory).Create()
+                temp_entry.LexemeFormOA = linker
+                linker.MorphTypeRA = morph_type
+                rule.LinkerOA = linker
+            finally:
+                temp_entry.Delete()
+            return linker
+
     def __WriteLinker(self, rule, form, wsHandle):
         """Set the linker text, creating the owned form if needed."""
         with self._TransactionCM("Write compound rule linker"):
             ws = self.__VernWS(wsHandle)
             linker = rule.LinkerOA
             if linker is None:
-                # MoForm initialisation casts its owner to ILexEntry (live probe,
-                # 2026-12-11: InvalidCastException when the owner is the rule), so
-                # a new form cannot be created directly under a compound rule.
-                # Create it under a throwaway entry, move it to the rule, delete
-                # the entry; all inside the caller's unit of work.
-                sl = self.project.project.ServiceLocator
-                temp_entry = sl.GetService(ILexEntryFactory).Create()
-                linker = sl.GetService(IMoAffixAllomorphFactory).Create()
-                temp_entry.LexemeFormOA = linker
-                rule.LinkerOA = linker
-                temp_entry.Delete()
+                linker = self.__NewLinker(rule)
             linker.Form.set_String(ws, TsStringUtils.MakeString(form, ws))
 
     def __WSHandle(self, wsHandle):

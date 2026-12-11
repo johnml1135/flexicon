@@ -20,6 +20,9 @@ import pytest
 
 pytestmark = pytest.mark.requires_live_project
 
+# FieldWorks' "infixing interfix" morph type (MorphTypeSwapLogic.cs).
+INFIXING_INTERFIX = "18d9b1c3-b5b6-4c07-b92c-2fe1d2281bd4"
+
 _REQUIRE_LIVE = os.environ.get("FLEXLIBS_REQUIRE_LIVE") == "1"
 
 
@@ -49,7 +52,8 @@ def live_runtime(tmp_path, monkeypatch):
 @pytest.mark.live_phase("MorphRule", "add")
 def test_endo_and_exo_rules_round_trip_through_save_and_reopen(live_runtime):
     from flexicon import FLExProject
-    from flexicon.code.Grammar.MorphRuleOperations import CLEAR
+    from flexicon import CLEAR
+    from flexicon.code.FLExProject import FP_ParameterError
 
     projects = live_runtime
     path = os.path.join(projects, "Fx06Live", "Fx06Live.fwdata")
@@ -119,12 +123,59 @@ def test_endo_and_exo_rules_round_trip_through_save_and_reopen(live_runtime):
         # the stored sets stay on their sides; the head view follows the flag
         assert [f.Guid for f in rules.GetHeadProdRestrictions(e)] == [reg_guid]
         assert [f.Guid for f in rules.GetNonHeadProdRestrictions(e)] == [irr_guid]
+        # The linker carries a morph type and no throwaway entry is left.
+        linker_obj = e.LinkerOA
+        assert linker_obj.MorphTypeRA is not None
+        assert linker_obj.MorphTypeRA.Guid.ToString() == INFIXING_INTERFIX
+        assert len(list(reopened.LexiconAllEntries())) == 0
+        linker_guid = linker_obj.Guid
+        repo = reopened.project.ServiceLocator.ObjectRepository
+        assert repo.IsValidObjectId(linker_guid)
         rules.SetLinker(e, None)
         assert rules.GetLinker(e) is None
+        assert e.LinkerOA is None
+        assert not repo.IsValidObjectId(linker_guid)  # the old linker is gone
+        rules.SetLinker(e, "o")
+
+        # Negative cases: refusals leave the project untouched.
+        before = len(list(rules.GetAllCompoundRules()))
+        with pytest.raises(FP_ParameterError):
+            rules.SetHeadLast(x, False)  # exocentric: no head member
+        with pytest.raises(FP_ParameterError):
+            rules.GetHeadLast(x)
+        with pytest.raises(FP_ParameterError):
+            rules.CreateCompoundRule("TEST_FX06_bad", left_pos=icl)  # not a POS
+        assert len(list(rules.GetAllCompoundRules())) == before
+
+        # Duplicate is complete: three MSAs, POS, class, restrictions,
+        # head-last and a new linker object.
+        dup = rules.Duplicate(e, insert_after=False)
+        dup_guid = dup.Guid
+        assert dup_guid != endo_guid
+        assert dup.LinkerOA is not None and dup.LinkerOA.Guid != e.LinkerOA.Guid
         rules.SetCompoundMsa(e, "left", part_of_speech=CLEAR)
         assert rules.GetCompoundMsaInfo(e, "left")["part_of_speech"] is None
 
         rules.Delete(by_guid[gone_guid])
-        assert {r.Guid for r in rules.GetAllCompoundRules()} == {endo_guid, exo_guid}
+        assert {r.Guid for r in rules.GetAllCompoundRules()} == {
+            endo_guid, exo_guid, dup_guid}
     finally:
         reopened.CloseProject()
+
+    # Reopen again: the duplicate was saved complete.
+    again = FLExProject()
+    again.OpenProject(path, writeEnabled=False)
+    try:
+        rules = again.MorphRules
+        d = {r.Guid: r for r in rules.GetAllCompoundRules()}[dup_guid]
+        assert rules.GetHeadLast(d) is True
+        assert rules.GetLinker(d) == "o"
+        assert d.LinkerOA.MorphTypeRA is not None
+        assert rules.GetCompoundMsaInfo(d, "left")["part_of_speech"].Guid == noun_guid
+        assert rules.GetCompoundMsaInfo(d, "right")["part_of_speech"].Guid == verb_guid
+        assert rules.GetCompoundMsaInfo(d, "result")["part_of_speech"].Guid == noun_guid
+        assert rules.GetCompoundMsaInfo(d, "result")["inflection_class"].Guid == icl_guid
+        assert [f.Guid for f in rules.GetCompoundMsaInfo(d, "left")["prod_restrictions"]] == [irr_guid]
+        assert [f.Guid for f in rules.GetCompoundMsaInfo(d, "right")["prod_restrictions"]] == [reg_guid]
+    finally:
+        again.CloseProject()

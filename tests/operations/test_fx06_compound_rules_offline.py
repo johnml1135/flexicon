@@ -45,6 +45,9 @@ class _MS:
     def get_String(self, ws):
         return self.d.get(ws)
 
+    def CopyAlternatives(self, other):
+        self.d.update(other.d)
+
 
 def _msa():
     return SimpleNamespace(PartOfSpeechRA=None, InflectionClassRA=None,
@@ -80,7 +83,7 @@ def env(monkeypatch):
         m.IMoExoCompoundFactory: _Factory(lambda: _rule("MoExoCompound")),
         m.IMoStemMsaFactory: _Factory(_msa),
         m.IMoAffixAllomorphFactory: _Factory(
-            lambda: SimpleNamespace(Form=_MS())),
+            lambda: SimpleNamespace(Form=_MS(), MorphTypeRA=None)),
         m.ILexEntryFactory: _Factory(lambda: SimpleNamespace(
             LexemeFormOA=None, deleted=False,
             Delete=lambda: temp_deleted.append(1))),
@@ -104,11 +107,15 @@ def env(monkeypatch):
     monkeypatch.setattr(ops, "_Resolve", lambda o, cls, allow_none=False: o)
     monkeypatch.setattr(ops, "_TransactionCM",
                         lambda label: contextlib.nullcontext())
+    interfix = SimpleNamespace(Hvo=900, ClassName="MoMorphType", n="interfix")
+    monkeypatch.setattr(m, "find_morph_type", lambda proj, name: (
+        interfix if name == "infixing interfix" else None))
     monkeypatch.setattr(m, "TsStringUtils", SimpleNamespace(
         MakeString=lambda t, ws: t))
     monkeypatch.setattr(m, "ITsString", lambda s: SimpleNamespace(Text=s))
     return SimpleNamespace(ops=ops, project=project, morph=morph, efs=efs,
-                           temp_deleted=temp_deleted)
+                           temp_deleted=temp_deleted, interfix=interfix,
+                           by_iface=by_iface, monkeypatch=monkeypatch)
 
 
 def _pos(n):
@@ -258,3 +265,139 @@ class TestLinker:
         env.ops.SetLinker(r, None)
         assert r.LinkerOA is None
         assert env.ops.GetLinker(r) is None
+
+    def test_linker_gets_the_interfix_morph_type(self, env):
+        r = env.ops.CreateCompoundRule("X", linker="o")
+        assert r.LinkerOA.MorphTypeRA is env.interfix
+
+    def test_failure_between_create_and_delete_leaves_no_temp_entry(self, env):
+        class _Boom(SimpleNamespace):
+            @property
+            def LinkerOA(self):
+                return None
+
+            @LinkerOA.setter
+            def LinkerOA(self, value):
+                raise RuntimeError("move failed")
+
+        r = env.ops.CreateCompoundRule("X")
+        boom = _Boom(**{k: v for k, v in vars(r).items() if k != "LinkerOA"})
+        with pytest.raises(RuntimeError):
+            env.ops.SetLinker(boom, "o")
+        assert env.temp_deleted == [1]
+
+    def test_missing_morph_type_refuses_before_creating_anything(self, env):
+        env.monkeypatch.setattr(m, "find_morph_type", lambda proj, name: None)
+        with pytest.raises(FP_ParameterError):
+            env.ops.CreateCompoundRule("X", linker="o")
+        assert env.morph.CompoundRulesOS == []
+
+
+class TestDuplicate:
+    def test_duplicate_has_msas_restrictions_head_last_and_new_linker(self, env):
+        n, v = _pos(1), _pos(2)
+        icl = SimpleNamespace(Hvo=7, ClassName="MoInflClass")
+        src = env.ops.CreateCompoundRule(
+            "NV", head_last=False, left_pos=n, right_pos=v, result_pos=v,
+            linker="o", head_prod_restrictions=[env.efs[0]],
+            nonhead_prod_restrictions=[env.efs[1]])
+        env.ops.SetCompoundMsa(src, "result", inflection_class=icl)
+        dup = env.ops.Duplicate(src, insert_after=False)
+        assert dup is not src
+        assert env.morph.CompoundRulesOS == [src, dup]
+        assert dup.HeadLast is False
+        for side in ("left", "right", "result"):
+            assert env.ops.GetCompoundMsa(dup, side) is not None
+            assert env.ops.GetCompoundMsa(dup, side) is not \
+                env.ops.GetCompoundMsa(src, side)
+        assert dup.LeftMsaOA.PartOfSpeechRA is n
+        assert dup.RightMsaOA.PartOfSpeechRA is v
+        assert dup.OverridingMsaOA.PartOfSpeechRA is v
+        assert dup.OverridingMsaOA.InflectionClassRA is icl
+        assert list(dup.LeftMsaOA.ProdRestrictRC) == [env.efs[0]]
+        assert list(dup.RightMsaOA.ProdRestrictRC) == [env.efs[1]]
+        assert env.ops.GetLinker(dup) == "o"
+        assert dup.LinkerOA is not src.LinkerOA
+        assert dup.LinkerOA.MorphTypeRA is env.interfix
+        # editing the copy leaves the source alone
+        env.ops.SetLinker(dup, "u")
+        assert env.ops.GetLinker(src) == "o"
+
+    def test_duplicate_of_exo_rule_gets_to_msa(self, env):
+        src = env.ops.CreateCompoundRule("X", endocentric=False,
+                                         result_pos=_pos(3))
+        dup = env.ops.Duplicate(src, insert_after=False)
+        assert dup.ToMsaOA.PartOfSpeechRA is src.ToMsaOA.PartOfSpeechRA
+        assert dup.LeftMsaOA is not None and dup.RightMsaOA is not None
+        assert dup.LinkerOA is None
+
+    def test_duplicate_of_msa_less_rule_still_gets_empty_msas(self, env):
+        src = _rule("MoEndoCompound")
+        dup = env.ops.Duplicate(src, insert_after=False)
+        assert dup.LeftMsaOA is not None and dup.RightMsaOA is not None
+        assert dup.OverridingMsaOA is not None
+
+
+class TestClearForRestrictions:
+    def test_clear_clears_restrictions(self, env):
+        r = env.ops.CreateCompoundRule("X", head_prod_restrictions=[env.efs[0]])
+        env.ops.SetCompoundMsa(r, "right", prod_restrictions=CLEAR)
+        assert env.ops.GetCompoundMsaInfo(r, "right")["prod_restrictions"] == []
+
+    def test_clear_is_exported_from_the_package(self):
+        import flexicon
+        assert flexicon.CLEAR is CLEAR
+
+
+class _ICmPossibility: ...
+class _IPartOfSpeech(_ICmPossibility): ...
+class _IMoCompoundRule: ...
+class _IMoEndoCompound(_IMoCompoundRule): ...
+class _IMoExoCompound(_IMoCompoundRule): ...
+
+_FAKE_INTERFACES = {
+    "CmPossibility": _ICmPossibility,
+    "PartOfSpeech": _IPartOfSpeech,
+    "MoCompoundRule": _IMoCompoundRule,
+    "MoEndoCompound": _IMoEndoCompound,
+    "MoExoCompound": _IMoExoCompound,
+}
+
+
+class TestRefusalsWithRealResolver:
+    """The environment's identity ``_Resolve`` hides wrong-class refusals;
+    these use the real resolver over a fake class table."""
+
+    @pytest.fixture
+    def real(self, env):
+        from flexicon.code.Shared.object_resolution import resolve
+        env.monkeypatch.setattr(
+            env.ops, "_Resolve",
+            lambda o, cls, allow_none=False: resolve(
+                o, cls, repo=None, allow_none=allow_none,
+                interfaces=_FAKE_INTERFACES.get))
+        return env
+
+    def test_head_last_on_exocentric_rule_is_refused(self, real):
+        exo = real.ops.CreateCompoundRule("X", endocentric=False)
+        with pytest.raises(FP_ParameterError):
+            real.ops.GetHeadLast(exo)
+        with pytest.raises(FP_ParameterError):
+            real.ops.SetHeadLast(exo, False)
+        assert not hasattr(exo, "HeadLast")
+
+    def test_head_last_on_endocentric_rule_works(self, real):
+        endo = real.ops.CreateCompoundRule("X")
+        real.ops.SetHeadLast(endo, False)
+        assert real.ops.GetHeadLast(endo) is False
+
+    def test_bad_pos_in_create_creates_nothing(self, real):
+        wrong = SimpleNamespace(Hvo=5, ClassName="MoInflClass")
+        with pytest.raises(FP_ParameterError):
+            real.ops.CreateCompoundRule("X", left_pos=wrong)
+        assert real.morph.CompoundRulesOS == []
+
+    def test_good_pos_resolves(self, real):
+        n = _pos(1)
+        r = real.ops.CreateCompoundRule("X", left_pos=n)
+        assert r.LeftMsaOA.PartOfSpeechRA is n
