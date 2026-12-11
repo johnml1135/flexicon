@@ -26,6 +26,16 @@ Targets 4.14.0.
   project, edit through Operations, save, reopen, read back); not run on
   Windows by this change.
 
+- **Phonological rules with several sub-rules.** `PhonologicalRuleOperations`
+  gains `AddSubrule`, `SetSubruleConstraints`, `DeleteSubrule`,
+  `MoveSubrule`, `GetSubrules`, `GetSubruleCount` and
+  `GetOrCreateRuleFeature`, and `WireRule` takes `rhs_index` to wire a
+  given sub-rule (default 0, unchanged). Each sub-rule has its own structural
+  change, environments, input parts of speech and required/excluded rule
+  features. `AddSubrule` leaves the rule unchanged when it raises, and
+  `DeleteSubrule` refuses to remove a rule's last sub-rule. Verified live on
+  Linux; Windows live run pending.
+
 ### Changed
 
 - **`VariantOperations.Delete` raises when the reference is not in
