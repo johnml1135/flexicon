@@ -23,11 +23,23 @@ pytestmark = [
     # Opens a real (self-made, tmp_path) project through the LCM, so it is
     # "live"; the offline gate deselects it and CI runs it explicitly.
     pytest.mark.requires_live_project,
-    pytest.mark.skipif(
-        sys.platform == "win32" or not os.environ.get("FLEXICON_LCM_DIR"),
-        reason="Linux runtime smoke test: set FLEXICON_LCM_DIR (see docs/LINUX.md)",
-    ),
 ]
+
+
+@pytest.fixture(autouse=True)
+def _require_lcm_dir():
+    """
+    Skip when the Linux runtime is not set up, except where it is required:
+    with FLEXICON_REQUIRE_LINUX_SMOKE=1 (set by the linux-smoke CI job) a
+    missing FLEXICON_LCM_DIR fails instead of skipping, so a broken publish
+    step cannot turn the job green.
+    """
+    if sys.platform == "win32":
+        pytest.skip("Linux runtime smoke test (Windows uses FieldWorks)")
+    if not os.environ.get("FLEXICON_LCM_DIR"):
+        if os.environ.get("FLEXICON_REQUIRE_LINUX_SMOKE") == "1":
+            pytest.fail("FLEXICON_REQUIRE_LINUX_SMOKE=1 but FLEXICON_LCM_DIR is not set")
+        pytest.skip("Linux runtime smoke test: set FLEXICON_LCM_DIR (see docs/LINUX.md)")
 
 
 def _make_blank_project(projects_dir, name):
