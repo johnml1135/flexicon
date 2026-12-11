@@ -443,8 +443,11 @@ class AllomorphOperations(BaseOperations):
                 # Deleting the lexeme form
                 # If there are alternates, promote the first one to lexeme
                 if owner.AlternateFormsOS.Count > 0:
+                    # Assign while it is still owned by AlternateFormsOS:
+                    # LCM moves it (and deletes the old lexeme form).
+                    # RemoveAt first would delete the promoted form, and the
+                    # assignment then raises LcmObjectDeletedException.
                     new_lexeme = owner.AlternateFormsOS[0]
-                    owner.AlternateFormsOS.RemoveAt(0)
                     owner.LexemeFormOA = new_lexeme
                 else:
                     # No alternates, just clear the lexeme form
@@ -2950,8 +2953,10 @@ class AllomorphOperations(BaseOperations):
         return found
 
     def __RemovePoolMembers(self, members):
+        if not members:
+            return
         phon = self.project.lp.PhonologicalDataOA
-        if phon is None or not members:
+        if phon is None:
             return
         pool = self._Members(phon, "ContextsOS")
         with self._TransactionCM("Remove affix process pool members"):
