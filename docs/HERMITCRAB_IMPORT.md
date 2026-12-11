@@ -63,7 +63,7 @@ inserted form plus a copy of that part". flexicon authors it with
 | several contexts in one part | a list | the same, in order |
 | `OptionalSegmentSequence min=m max=n` over one context | `IterationPart` | a quantified node |
 | `CopyFromInput index` | `CopyInput(part)` | `IMoCopyFromInput`, named by its part's 1-based position (1409-1470) |
-| `InsertSegments` | `InsertPhones` | the first code of each member, concatenated and re-segmented (1432-1450) |
+| `InsertSegments` | `InsertPhones` | the first code of each member, concatenated and re-segmented (1437-1456) |
 | `InsertSimpleContext` | `InsertNC` | `IMoInsertNC` |
 | `ModifyFromInput` with a feature class | `ModifyInput` | `IMoModifyFromInput` |
 | `MorphologicalOutput@redupMorphType` prefix or suffix | the entry's morph type | `ReduplicationHint` (1472-1486) |
@@ -87,14 +87,25 @@ of these cannot be compared with the whole-project witness the other constructs 
 checked instead, strictly, is the slice HCLoader reads back verbatim: `tools/hcxml_slice_diff.py`
 compares the process subrules of the imported project's HCLoader projection with the same
 subrules of the grammar.xml (ids and references resolved to content keys by the same normaliser;
-a copy or modify index becomes the position of the part it names; the subrules of each side
-compared as a multiset). It is not a whole-grammar comparison: HCLoader adds strata, boundary
-quantifiers around stem patterns, head features and its own natural class "Any", so a whole
-grammar.xml cannot equal its projection. The tool is calibrated offline
-(`test_fx10_hcxml_slice_diff.py`: it reports a changed part class, repetition bound, inserted text,
-copy target, action order and a missing subrule) and the survey applies it to every grammar it
-imports. These grammars are therefore *importable and loadable, with their process equal to
-grammar.xml*; they are not witnessed until a FieldWorks witness is built (epic #164).
+a copy or modify index becomes the position of the part it names). Each process subrule is keyed
+by its rule (the rule's resolved key, from its name with the `-` affix marks HCLoader adds to an affix rule's name removed on both sides) and its ordinal
+among that rule's subrules, so a process moved to another rule, inserted texts swapped between
+same-POS rules, and reordered subrules are differences. The tool is calibrated offline
+(`test_fx10_hcxml_slice_diff.py`: a changed part class, repetition bound, inserted text,
+copy target, action order, a missing subrule, texts swapped between rules, a subrule moved to
+another rule, reordered subrules and a renamed rule) and the survey applies it to every grammar
+it imports.
+
+What the slice check does **not** compare: the lexical entry, its gloss and MorphemeId (a projection has none on a rule, so only the rule name identifies it);
+`isActive`; slot, template and stratum membership and slot direction; MPR feature groups, head
+and foot features and stem names on the rule or MSA; every non-process subrule and its
+environments (plain affix forms in a process rule); phonology, natural classes and parts of
+speech outside the rule's POS pair; morph types other than the prefix/suffix reduplication hint;
+and anything HCLoader adds (strata, boundary quantifiers around stem patterns, head features,
+its natural class "Any"), so a whole grammar.xml cannot equal its projection. A rule renamed
+alike on both sides is not seen. These grammars are therefore *importable and loadable, with
+their process slice equal to grammar.xml*; they are not witnessed until a FieldWorks witness is
+built (epic #164).
 
 ## Not yet
 
@@ -139,6 +150,6 @@ processes, reads each process back from the saved project with `GetAffixProcess`
 parts and output actions against the grammar.xml) and runs the slice comparison.
 
 `python tools/hc_import_survey.py --no-witness` surveys the fpc grammars that have no witness:
-each is imported, then loaded with HCLoader (status `imported` = 0 diagnostics, process subrules
-equal to grammar.xml; `loaddiag`, `differ`, `refused`, `failed`). These are the candidates for new
+each is imported, then loaded with HCLoader (status `imported` = 0 diagnostics, process slice
+equal to grammar.xml (see "No witness" for what that leaves uncompared); `loaddiag`, `differ`, `refused`, `failed`). These are the candidates for new
 witnesses.

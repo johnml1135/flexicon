@@ -1062,7 +1062,7 @@ class _Parser:
         """An inserted PhoneticShape as ``("seg", id)`` / ``("bdry", "+")`` items.
 
         HCLoader re-reads an ``IMoInsertPhones`` by concatenating the first code of
-        each member and segmenting it again (cs 1432-1450). The shape is therefore
+        each member and segmenting it again (cs 1437-1456). The shape is therefore
         refused unless it has exactly ONE segmentation and the first codes of its
         items re-segment to the same items."""
         reps = {}                         # text -> item
