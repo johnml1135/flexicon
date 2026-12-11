@@ -13,6 +13,14 @@ Future breaking changes go under `[Unreleased]` until the next version cut.
 
 Targets 4.14.0.
 
+### Added
+
+- **`Strata.SetHCLayout`: several unordered strata for the HermitCrab parser.**
+  Writes the `HC/Strata` ParserParameters string the way FieldWorks' HCLoader
+  reads it (strata before Clitics, items moved by name, slotted rules in no
+  stratum) and raises a named `FP_StrataLayoutError` subclass for anything the
+  string cannot express. See `docs/USAGE_STRATA_LAYOUT.md`.
+
 ### Changed
 
 - **`VariantOperations.Delete` raises when the reference is not in

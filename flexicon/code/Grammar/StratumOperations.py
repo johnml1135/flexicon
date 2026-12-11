@@ -28,6 +28,8 @@ from ..FLExProject import (
     FP_ParameterError,
 )
 
+from . import hc_strata
+
 # Import string utilities
 from ..Shared.string_utils import normalize_match_key, normalize_text
 
@@ -206,6 +208,83 @@ class StratumOperations(BaseOperations):
                 )
 
             return new_stratum
+
+    @OperationsMethod
+    def SetHCLayout(self, strata, set_no_default_compounding=False):
+        """
+        Lay the grammar out in several strata the way FieldWorks' HermitCrab
+        loader (HCLoader) builds them, by writing ``HC/Strata`` into
+        ``MorphologicalDataOA.ParserParameters``.
+
+        This is not ``Create``: FieldWorks has no stratum object the
+        HermitCrab parser reads. HCLoader always builds Morphology, Clitics
+        and Surface; the string moves items out of Morphology and Clitics by
+        name into new strata, inserted before Clitics in the order given, all
+        unordered, one character table. A layout is written only when that
+        string can express it exactly; otherwise a named
+        ``FP_StrataLayoutError`` subclass (``flexicon.code.exceptions``) says
+        why and nothing is written.
+
+        Args:
+            strata (list[dict]): One dict per stratum, in order. Keys, all
+                optional lists of LCM objects, HVOs or GUIDs:
+
+                - ``entries``: stem entries (``ILexEntry``), keyed by ShortName
+                - ``rules``: affix entries whose *unslotted* rules move
+                  (``ILexEntry``), keyed by ShortName
+                - ``phonological_rules``: ``IPhSegmentRule``, keyed by
+                  ``Name.BestAnalysisAlternative``
+                - ``templates``: ``IMoInflAffixTemplate``, keyed likewise
+
+                Also ``label`` (messages only: HCLoader names a stratum after
+                its first member) and the inexpressible ``order``
+                (only ``"unordered"``), ``cyclic`` (only False) and ``table``
+                (only None), which exist to be refused by name. A final
+                ``{"label": "Clitics"}`` may mark Clitics last; clitic items
+                stay in Clitics and are never listed.
+                Every non-clitic stem entry, unslotted affix rule, template
+                and loaded phonological rule must be listed exactly once;
+                slotted rules are in no stratum and are not listed.
+            set_no_default_compounding (bool): HCLoader adds default
+                compounding rules to Morphology unless
+                ``HC/NoDefaultCompounding`` is true, which would leave a stray
+                stratum. Without this flag that state is refused; with it the
+                element is set (and default compounding leaves the parse).
+
+        Returns:
+            str: The ``HC/Strata`` string written, e.g. ``"(pa, ta), (ka)"``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not writable.
+            FP_ParameterError: If ``strata`` is malformed.
+            FP_StrataLayoutError: (subclasses) order, table, Clitics not
+                last, name clash, unlisted or doubly listed item, slotted or
+                clitic item listed, unusable name, empty stratum, compound
+                rules present.
+
+        Example:
+            >>> project.Strata.SetHCLayout([
+            ...     {"entries": [root], "rules": [nominalizer]},
+            ...     {"phonological_rules": [assimilation], "templates": [verb_template]},
+            ... ], set_no_default_compounding=True)
+            '(kitab, -an), (Assimilation, Verb)'
+
+        Notes:
+            Names are read back from the project, never taken from the
+            caller. Which items must be listed mirrors ``HCLoader.Load``
+            conservatively: an item the loader would skip but that looks
+            loadable here is refused as unlisted.
+        """
+        self._EnsureWriteEnabled()
+        requests = hc_strata.requests_from_spec(
+            self.project, strata, lambda obj, cls: self._Resolve(obj, cls)
+        )
+        return hc_strata.write_strata(
+            self.project,
+            requests,
+            self._TransactionCM("Set HC strata layout"),
+            set_no_default_compounding=set_no_default_compounding,
+        )
 
     @OperationsMethod
     def Delete(self, stratum_or_hvo):
