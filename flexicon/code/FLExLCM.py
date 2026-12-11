@@ -153,3 +153,66 @@ def OpenProject(projectName, ui=None, progress=None):
     finally:
         if ProgressDialogWithTask is not None and isinstance(progress, ProgressDialogWithTask):
             progress.Dispose()
+
+
+# -----------------------------------------------------------
+
+
+def DefaultProjectsDirectory():
+    """The directory FieldWorks keeps projects in on this platform."""
+    if _IS_WINDOWS:
+        return str(FwDirectoryFinder.ProjectsDirectory)
+    return str(FLExLinuxLCM.GetLcmDirectories().ProjectsDirectory)
+
+
+def CreateBlankProject(projectFileName, analysisWs, vernacularWs, ui=None):
+    """
+    Create a new, blank, **seeded** project on disk and close it.
+
+    ``projectFileName`` is the full path of the ``.fwdata`` file to create; its
+    folder must already exist. The project is created with
+    ``LcmCache.CreateCacheWithNewBlankLangProj`` (the call LCM's own test
+    fixtures and headless tools use; it needs no FieldWorks install and no
+    template folder). FieldWorks' New Project dialog instead calls the
+    template-based ``LcmCache.CreateNewLangProj``
+    (FieldWorks ``Src/FwCoreDlgs/FwNewLangProjectModel.cs`` line 269), which
+    needs FieldWorks' ``Templates`` folder and an ``IThreadedProgress``. What
+    that template adds over a blank project (phoneme set, boundary markers,
+    parser parameters) is added here by ``Shared.project_seed``.
+
+    A blank cache writes nothing until a unit of work commits: the file stays
+    an 80-byte ``<languageproject version="7000072" />`` stub that cannot be
+    reopened (``NullReferenceException`` in ``BackendProvider``). The seeding
+    is that first commit, followed by ``IUndoStackManager.Save()`` (commits are
+    asynchronous) and ``Dispose()``.
+    """
+    from SIL.LCModel import IUndoStackManager
+    from SIL.LCModel.Infrastructure import NonUndoableUnitOfWorkHelper
+    from .Shared import project_seed
+
+    if _IS_WINDOWS:
+        projId = ProjectId(projectFileName)
+        dirs = FwDirectoryFinder.LcmDirectories
+    else:
+        projId = FLExLinuxLCM.MakeProjectId(projectFileName)
+        dirs = FLExLinuxLCM.GetLcmDirectories()
+    if ui is None:
+        ui = HeadlessLcmUI()
+    settings = LcmSettings()
+    settings.DisableDataMigration = True
+
+    cache = LcmCache.CreateCacheWithNewBlankLangProj(
+        projId, analysisWs, vernacularWs, "en", ui, dirs, settings
+    )
+    try:
+
+        def seed():
+            project_seed.ensure_phoneme_set(cache)
+            project_seed.ensure_boundary_marker(cache, "morpheme")
+            project_seed.ensure_boundary_marker(cache, "word")
+            project_seed.ensure_parser_parameters(cache)
+
+        NonUndoableUnitOfWorkHelper.Do(cache.ActionHandlerAccessor, System.Action(seed))
+        cache.ServiceLocator.GetService(IUndoStackManager).Save()
+    finally:
+        cache.Dispose()

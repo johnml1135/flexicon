@@ -120,6 +120,7 @@ from .code.FLExProject import (
     FP_FieldWorksNotFoundError,
     FP_FileLockedError,
     FP_FileNotFoundError,
+    FP_ProjectExistsError,
     FP_MigrationRequired,
     FP_NullParameterError,
     FP_ParameterError,
@@ -152,6 +153,10 @@ from .code.Grammar.POSOperations import (
 
 from .code.Grammar.PhonemeOperations import (
     PhonemeOperations,
+)
+
+from .code.Grammar.ParserParametersOperations import (
+    ParserParametersOperations,
 )
 
 from .code.Grammar.NaturalClassOperations import (
@@ -475,6 +480,7 @@ __all__ = [
     "FP_ExclusiveAccessRequiredError",
     "FP_FieldWorksNotFoundError",
     "FP_FileLockedError",
+    "FP_ProjectExistsError",
     "FP_FileNotFoundError",
     "FP_MigrationRequired",
     "FP_NullParameterError",
@@ -514,6 +520,7 @@ __all__ = [
     "PersonOperations",
     "PhonFeatureOperations",
     "PhonemeOperations",
+    "ParserParametersOperations",
     "PhonologicalRuleOperations",
     "PossibilityListOperations",
     "ProjectSettingsOperations",

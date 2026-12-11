@@ -147,6 +147,7 @@
       "IMoInflClassFactory",
       "IMoMorphAdhocProhib",
       "IMoMorphAdhocProhibFactory",
+      "IMoMorphDataFactory",
       "IMoMorphSynAnalysis",
       "IMoMorphType",
       "IMoStemAllomorph",
@@ -161,6 +162,7 @@
       "IMultiUnicode",
       "IPartOfSpeech",
       "IPartOfSpeechFactory",
+      "IPhBdryMarkerFactory",
       "IPhCode",
       "IPhCodeFactory",
       "IPhEnvironment",
@@ -175,8 +177,10 @@
       "IPhNCSegments",
       "IPhNCSegmentsFactory",
       "IPhNaturalClass",
+      "IPhPhonDataFactory",
       "IPhPhoneme",
       "IPhPhonemeFactory",
+      "IPhPhonemeSetFactory",
       "IPhRegularRule",
       "IPhRegularRuleFactory",
       "IPhSegRuleRHS",
@@ -235,6 +239,7 @@
       "IWfiWordform",
       "IWfiWordformFactory",
       "IWfiWordformRepository",
+      "LangProjectTags",
       "LcmCache",
       "LcmDataMigrationForbiddenException",
       "LcmFileHelper",
@@ -417,12 +422,21 @@
         "Undo"
       ]
     },
+    "LangProjectTags": {
+      "properties": [
+        "kguidPhRuleMorphBdry",
+        "kguidPhRuleWordBdry"
+      ],
+      "methods": []
+    },
     "LcmCache": {
       "properties": [
-        "CreateCacheFromExistingData"
+        "CreateCacheFromExistingData",
+        "CreateCacheWithNewBlankLangProj"
       ],
       "methods": [
-        "CreateCacheFromExistingData"
+        "CreateCacheFromExistingData",
+        "CreateCacheWithNewBlankLangProj"
       ]
     },
     "LcmFileHelper": {
@@ -497,10 +511,12 @@
     },
     "NonUndoableUnitOfWorkHelper": {
       "properties": [
-        "Dispose"
+        "Dispose",
+        "Do"
       ],
       "methods": [
-        "Dispose"
+        "Dispose",
+        "Do"
       ]
     },
     "Opinions": {
@@ -668,11 +684,13 @@
     "IMoInflAffixTemplateFactory",
     "IMoInflClassFactory",
     "IMoMorphAdhocProhibFactory",
+    "IMoMorphDataFactory",
     "IMoStemAllomorphFactory",
     "IMoStemMsaFactory",
     "IMoStratumFactory",
     "IMoUnclassifiedAffixMsaFactory",
     "IPartOfSpeechFactory",
+    "IPhBdryMarkerFactory",
     "IPhCodeFactory",
     "IPhEnvironmentFactory",
     "IPhFeatureConstraintFactory",
@@ -680,7 +698,9 @@
     "IPhMetathesisRuleFactory",
     "IPhNCFeaturesFactory",
     "IPhNCSegmentsFactory",
+    "IPhPhonDataFactory",
     "IPhPhonemeFactory",
+    "IPhPhonemeSetFactory",
     "IPhRegularRuleFactory",
     "IPhSegRuleRHSFactory",
     "IPhSegmentRuleFactory",
@@ -855,6 +875,7 @@
     "FwTextPropType",
     "FwUtils",
     "GenDate",
+    "LangProjectTags",
     "LcmCache",
     "LcmDataMigrationForbiddenException",
     "LcmFileHelper",
@@ -1110,6 +1131,7 @@
     "code/FLExLCM.py": {
       "imports": {
         "SIL.LCModel": [
+          "IUndoStackManager",
           "LcmCache",
           "LcmFileHelper",
           "LcmSettings"
@@ -1133,6 +1155,9 @@
         ],
         "SIL.FieldWorks.FwCoreDlgs": [
           "ChooseLangProjectDialog"
+        ],
+        "SIL.LCModel.Infrastructure": [
+          "NonUndoableUnitOfWorkHelper"
         ]
       },
       "type_usage": {
@@ -1162,10 +1187,20 @@
         },
         "LcmCache": {
           "properties": [
-            "CreateCacheFromExistingData"
+            "CreateCacheFromExistingData",
+            "CreateCacheWithNewBlankLangProj"
           ],
           "methods": [
-            "CreateCacheFromExistingData"
+            "CreateCacheFromExistingData",
+            "CreateCacheWithNewBlankLangProj"
+          ]
+        },
+        "NonUndoableUnitOfWorkHelper": {
+          "properties": [
+            "Do"
+          ],
+          "methods": [
+            "Do"
           ]
         }
       }
@@ -2690,6 +2725,38 @@
       },
       "type_usage": {}
     },
+    "code/Shared/project_seed.py": {
+      "imports": {
+        "SIL.LCModel": [
+          "IMoMorphDataFactory",
+          "IPhBdryMarkerFactory",
+          "IPhCodeFactory",
+          "IPhPhonDataFactory",
+          "IPhPhonemeSetFactory",
+          "LangProjectTags"
+        ],
+        "SIL.LCModel.Core.Text": [
+          "TsStringUtils"
+        ]
+      },
+      "type_usage": {
+        "LangProjectTags": {
+          "properties": [
+            "kguidPhRuleMorphBdry",
+            "kguidPhRuleWordBdry"
+          ],
+          "methods": []
+        },
+        "TsStringUtils": {
+          "properties": [
+            "MakeString"
+          ],
+          "methods": [
+            "MakeString"
+          ]
+        }
+      }
+    },
     "code/Shared/wrapper_base.py": {
       "imports": {
         "SIL.LCModel": [
@@ -3268,13 +3335,13 @@
     }
   },
   "summary": {
-    "total_files_with_lcm_deps": 86,
-    "total_unique_imports": 275,
+    "total_files_with_lcm_deps": 87,
+    "total_unique_imports": 280,
     "total_modules": 14,
-    "total_factories": 87,
+    "total_factories": 91,
     "total_repositories": 18,
     "total_interfaces": 111,
-    "total_classes": 59,
-    "total_type_usages_tracked": 39
+    "total_classes": 60,
+    "total_type_usages_tracked": 40
   }
 }

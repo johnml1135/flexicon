@@ -71,6 +71,10 @@ def _feature_casts(relpath, sites):
 
 # (relative path, qualified name, "resolver" | cast target) -> reason.
 ALLOWLIST = {
+    ("Shared/project_seed.py", "_BoundaryMarkerFactory.of", "IPhBdryMarkerFactory"):
+        "interface cast of a factory service, not an object resolution: "
+        "Create(Guid, IPhPhonemeSet) is an explicit interface implementation "
+        "reachable only through IPhBdryMarkerFactory",
     # Methods whose names match the resolver pattern but do not turn an
     # object or HVO argument into an LCM object.
     ("BaseOperations.py", "BaseOperations.__ResolveFeatStrucOperand", "resolver"):
