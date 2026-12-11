@@ -67,6 +67,7 @@ from .code.Grammar.EnvironmentOperations import (
 )
 
 from .code.Grammar.MorphRuleOperations import (
+    CLEAR,
     MorphRuleOperations,
 )
 
@@ -318,6 +319,7 @@ from .code.lcm_casting import (
 )
 
 __all__ = [
+    "CLEAR",
     "APIHelpFile",
     "AgentOperations",
     "AllProjectNames",

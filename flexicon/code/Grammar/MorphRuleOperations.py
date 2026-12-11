@@ -44,6 +44,9 @@ import logging
 from SIL.LCModel import (
     IMoEndoCompoundFactory,
     IMoExoCompoundFactory,
+    IMoStemMsaFactory,
+    IMoAffixAllomorphFactory,
+    ILexEntryFactory,
     IMoInflAffixTemplateFactory,
     IMoAdhocProhibGrFactory,
     IMoMorphAdhocProhibFactory,
@@ -59,9 +62,25 @@ from ..FLExProject import (
     FP_ParameterError,
     FP_ReadOnlyError,  # noqa: F401  -- raised by _EnsureWriteEnabled
 )
+from ..Shared.morph_type_utils import find_morph_type
 from ..Shared.object_resolution import concrete
 
 logger = logging.getLogger(__name__)
+
+class _Clear:
+    """Sentinel type: pass ``CLEAR`` to remove a single-valued reference."""
+
+    def __repr__(self):
+        return "CLEAR"
+
+
+#: Pass as a value to clear it (``None`` means "leave unchanged").
+CLEAR = _Clear()
+
+# The three MSAs of a compound rule, by the name callers use. "result" is
+# MoEndoCompound.OverridingMsaOA or MoExoCompound.ToMsaOA (what HCLoader
+# reads as the output category: HCLoader.cs 1923-1924 and 1981-1984).
+_COMPOUND_MSA_SIDES = ("left", "right", "result")
 
 # IMoInflAffixTemplate reference sequences. clr reflection on
 # ILcmReferenceSequence<IMoInflAffixSlot> (SIL.LCModel 11.0.0) shows
@@ -344,15 +363,38 @@ class MorphRuleOperations(BaseOperations):
     # ========== CREATION ==========
 
     @OperationsMethod
-    def CreateCompoundRule(self, name, endocentric=True, description=None):
+    def CreateCompoundRule(self, name, endocentric=True, description=None,
+                           head_last=True, left_pos=None, right_pos=None,
+                           result_pos=None, linker=None,
+                           head_prod_restrictions=None,
+                           nonhead_prod_restrictions=None):
         """
         Create a new compound rule in MoMorphData.CompoundRulesOS.
 
+        The rule is created complete: its left, right and result MSAs
+        (MoStemMsa) exist, because HermitCrab's loader dereferences all of
+        them (HCLoader.LoadEndoCompoundingRule / LoadExoCompoundingRule,
+        HCLoader.cs 1891-2049) and a rule without them cannot be loaded.
+
         Args:
             name (str): The name of the compound rule.
-            endocentric (bool): If True (default), creates MoEndoCompound.
-                If False, creates MoExoCompound.
+            endocentric (bool): If True (default), creates MoEndoCompound
+                (the head is one of the two members; the result may override
+                its category). If False, creates MoExoCompound (the result
+                category is given by result_pos).
             description (str, optional): Optional description.
+            head_last (bool): Endocentric only: True (default) if the head is
+                the right-hand member, False if it is the left-hand one.
+                Passing False for an exocentric rule raises.
+            left_pos, right_pos, result_pos: Part of speech (object, HVO,
+                GUID) required of the left member, the right member, and given
+                to the compound (the overriding / "to" MSA). None leaves it
+                unset.
+            linker (str, optional): Linker form written between the members
+                (``SetLinker``).
+            head_prod_restrictions, nonhead_prod_restrictions: Exception
+                features (production restrictions) required of the head and of
+                the non-head member; see ``SetHeadProdRestrictions``.
 
         Returns:
             IMoCompoundRule: The newly created compound rule.
@@ -360,19 +402,27 @@ class MorphRuleOperations(BaseOperations):
         Raises:
             FP_ReadOnlyError: If the project is not opened with write enabled.
             FP_NullParameterError: If name is None.
-            FP_ParameterError: If name is empty or no morphological data.
+            FP_ParameterError: If name is empty, no morphological data, or an
+                argument does not resolve. Nothing is created in that case.
 
         Example:
-            >>> rule = ruleOps.CreateCompoundRule("Noun-Noun Compound")
-            >>> exo = ruleOps.CreateCompoundRule("Verb-Noun", endocentric=False)
+            >>> rule = ruleOps.CreateCompoundRule("Noun-Noun Compound",
+            ...                                   left_pos=noun, right_pos=noun,
+            ...                                   result_pos=noun, linker="o")
+            >>> exo = ruleOps.CreateCompoundRule("Verb-Noun", endocentric=False,
+            ...                                  left_pos=verb, right_pos=noun,
+            ...                                  result_pos=adj)
 
         Notes:
             - MoEndoCompound: head is inside the compound
             - MoExoCompound: head is outside the compound
             - New rules are added at the end of CompoundRulesOS
+            - Every argument is resolved before the unit of work opens, so a
+              bad argument creates nothing
 
         See Also:
-            CreateAffixTemplate, Delete, GetAllCompoundRules
+            CreateAffixTemplate, Delete, GetAllCompoundRules, SetCompoundMsa,
+            SetLinker, SetHeadProdRestrictions
         """
         self._EnsureWriteEnabled()
 
@@ -384,6 +434,23 @@ class MorphRuleOperations(BaseOperations):
         morph_data = self.project.lp.MorphologicalDataOA
         if morph_data is None:
             raise FP_ParameterError("Project has no morphological data defined")
+
+        if not endocentric and not head_last:
+            raise FP_ParameterError(
+                "head_last=False applies to endocentric rules only; an "
+                "exocentric rule has no head among its members."
+            )
+
+        # Resolve everything before the bracket opens.
+        pos = {
+            "left": self.__PosFor(left_pos),
+            "right": self.__PosFor(right_pos),
+            "result": self.__PosFor(result_pos),
+        }
+        head_pr = self.__ProdRestrictionsFor(head_prod_restrictions)
+        nonhead_pr = self.__ProdRestrictionsFor(nonhead_prod_restrictions)
+        if linker:
+            self.__LinkerMorphType()  # refuse before anything is created
 
         wsHandle = self.project.project.DefaultAnalWs
 
@@ -403,7 +470,331 @@ class MorphRuleOperations(BaseOperations):
                 mkstr_desc = TsStringUtils.MakeString(description, wsHandle)
                 new_rule.Description.set_String(wsHandle, mkstr_desc)
 
+            # Attach the owned MSAs (attach before property writes).
+            for side in _COMPOUND_MSA_SIDES:
+                self.__NewCompoundMsa(new_rule, side)
+            if endocentric:
+                new_rule.HeadLast = bool(head_last)
+            for side, value in pos.items():
+                if value is not None:
+                    self.__MsaFor(new_rule, side).PartOfSpeechRA = value
+            if head_pr is not None:
+                self.__SetProdRestrictions(new_rule, "head", head_pr)
+            if nonhead_pr is not None:
+                self.__SetProdRestrictions(new_rule, "nonhead", nonhead_pr)
+            if linker:
+                self.__WriteLinker(new_rule, linker, None)
+
             return new_rule
+
+    # ========== COMPOUND RULE AUTHORING ==========
+    #
+    # HCLoader reads, per compound rule (LoadEndoCompoundingRule 1891-1960,
+    # LoadExoCompoundingRule 1971-2049, rule filter 254-263):
+    #   Name, Disabled, HeadLast (endo), LeftMsaOA / RightMsaOA
+    #   (PartOfSpeechRA, ProdRestrictRC), OverridingMsaOA (endo) or ToMsaOA
+    #   (exo): PartOfSpeechRA and InflectionClassRA.
+    # It does not read LinkerOA (it always inserts "+"), StratumRA, or any
+    # MsFeaturesOA of a compound MSA. StratumRA and Disabled have setters
+    # (SetStratum, SetDisabled); the linker is settable here because
+    # FieldWorks stores it, not because HermitCrab uses it.
+
+    @OperationsMethod
+    def GetHeadLast(self, rule_or_hvo):
+        """
+        Return True if the head of an endocentric compound is its right-hand
+        member, False if the left-hand one.
+
+        Raises:
+            FP_NullParameterError: If rule_or_hvo is None.
+            FP_ParameterError: If the rule is exocentric (no head member).
+
+        See Also:
+            SetHeadLast
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoEndoCompound")
+        return bool(rule.HeadLast)
+
+    @OperationsMethod
+    def SetHeadLast(self, rule_or_hvo, head_last):
+        """
+        Set which member heads an endocentric compound.
+
+        Args:
+            rule_or_hvo: The MoEndoCompound (or HVO).
+            head_last (bool): True: right-hand member is the head.
+
+        Raises:
+            FP_ReadOnlyError, FP_NullParameterError: as usual.
+            FP_ParameterError: If the rule is exocentric.
+
+        Notes:
+            Production restrictions are stored per side (left / right); the
+            head / non-head views (``GetHeadProdRestrictions``) follow this
+            flag, as HCLoader does (HCLoader.cs 1897-1919).
+
+        See Also:
+            GetHeadLast
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        self._ValidateParam(head_last, "head_last")
+        rule = self._Resolve(rule_or_hvo, "MoEndoCompound")
+        with self._TransactionCM("Set compound head side"):
+            rule.HeadLast = bool(head_last)
+
+    @OperationsMethod
+    def GetCompoundMsa(self, rule_or_hvo, which):
+        """
+        Return one of a compound rule's MSAs (IMoStemMsa), or None if absent.
+
+        Args:
+            rule_or_hvo: The compound rule (or HVO).
+            which (str): "left", "right", or "result" (the overriding MSA of
+                an endocentric rule, the "to" MSA of an exocentric one).
+
+        Raises:
+            FP_NullParameterError: If rule_or_hvo is None.
+            FP_ParameterError: If which is not one of the three names.
+
+        See Also:
+            SetCompoundMsa, GetCompoundMsaInfo
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        return self.__MsaFor(rule, which)
+
+    @OperationsMethod
+    def GetCompoundMsaInfo(self, rule_or_hvo, which):
+        """
+        Read back one MSA of a compound rule.
+
+        Returns:
+            dict: ``{"part_of_speech": IPartOfSpeech or None,
+            "inflection_class": IMoInflClass or None,
+            "prod_restrictions": [ICmPossibility, ...]}``; all empty when the
+            MSA does not exist.
+
+        See Also:
+            SetCompoundMsa
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        msa = self.__MsaFor(rule, which)
+        if msa is None:
+            return {"part_of_speech": None, "inflection_class": None,
+                    "prod_restrictions": []}
+        return {
+            "part_of_speech": msa.PartOfSpeechRA,
+            "inflection_class": msa.InflectionClassRA,
+            "prod_restrictions": list(msa.ProdRestrictRC),
+        }
+
+    @OperationsMethod
+    def SetCompoundMsa(self, rule_or_hvo, which, part_of_speech=None,
+                       inflection_class=None, prod_restrictions=None):
+        """
+        Set the part of speech, inflection class and production restrictions
+        of one MSA of a compound rule.
+
+        Creates the MSA if the rule lacks it. Arguments left as None are
+        unchanged; pass ``CLEAR`` to remove the part of speech or inflection
+        class, or ``CLEAR`` / ``[]`` to clear the production restrictions.
+
+        Args:
+            rule_or_hvo: The compound rule (or HVO).
+            which (str): "left", "right" or "result".
+            part_of_speech: IPartOfSpeech, HVO or GUID.
+            inflection_class: IMoInflClass, HVO or GUID. On the result MSA
+                this becomes the compound's inflection-class MPR feature in
+                HermitCrab (HCLoader.cs 1949-1950, 2010-2011, 2037-2038).
+            prod_restrictions: Exception features (ICmPossibility, HVO, GUID or
+                name) required of this member; see ``SetHeadProdRestrictions``
+                for head / non-head addressing.
+
+        Raises:
+            FP_ReadOnlyError, FP_NullParameterError: as usual.
+            FP_ParameterError: Unknown side, or an argument does not resolve.
+                Nothing is written in that case.
+
+        Example:
+            >>> ruleOps.SetCompoundMsa(rule, "left", part_of_speech=noun)
+            >>> ruleOps.SetCompoundMsa(rule, "result", inflection_class=cls1)
+
+        See Also:
+            GetCompoundMsaInfo, CreateCompoundRule
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        self.__CheckSide(rule, which)
+        pos = self.__PosFor(part_of_speech)
+        icl = self.__InflClassFor(inflection_class)
+        prs = self.__ProdRestrictionsFor(prod_restrictions)
+        with self._TransactionCM("Set compound rule MSA"):
+            msa = self.__MsaFor(rule, which)
+            if msa is None:
+                msa = self.__NewCompoundMsa(rule, which)
+            if part_of_speech is not None:
+                msa.PartOfSpeechRA = pos
+            if inflection_class is not None:
+                msa.InflectionClassRA = icl
+            if prs is not None:
+                self.__ReplaceRC(msa.ProdRestrictRC, prs)
+
+    @OperationsMethod
+    def GetHeadProdRestrictions(self, rule_or_hvo):
+        """
+        Exception features required of the head member (ProdRestrictRC of the
+        head-side MSA), as a list.
+
+        For an endocentric rule the head side follows ``HeadLast``; for an
+        exocentric rule the head is the right-hand member, as HCLoader treats
+        it (HCLoader.cs 1987-1990).
+
+        See Also:
+            SetHeadProdRestrictions, GetNonHeadProdRestrictions
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        return self.__GetProdRestrictions(rule, "head")
+
+    @OperationsMethod
+    def GetNonHeadProdRestrictions(self, rule_or_hvo):
+        """
+        Exception features required of the non-head member.
+
+        See Also:
+            SetNonHeadProdRestrictions, GetHeadProdRestrictions
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        return self.__GetProdRestrictions(rule, "nonhead")
+
+    @OperationsMethod
+    def SetHeadProdRestrictions(self, rule_or_hvo, features):
+        """
+        Set the exception features (production restrictions) the head member
+        must carry. These become HermitCrab's
+        ``HeadProdRestrictionsMprFeatures`` (HCLoader.cs 1937, 2002).
+
+        Args:
+            rule_or_hvo: The compound rule (or HVO).
+            features: List of exception features (ICmPossibility from
+                ``MorphologicalDataOA.ProdRestrictOA``, HVO, GUID or name).
+                ``[]`` clears. Replaces the existing set.
+
+        Raises:
+            FP_ReadOnlyError, FP_NullParameterError: as usual.
+            FP_ParameterError: An item does not resolve to an exception
+                feature of this project (including an inflection class: those
+                are never production restrictions).
+
+        Notes:
+            Stored on the left or right MSA according to the head side; if you
+            later change ``HeadLast`` the stored sets do not move.
+
+        See Also:
+            SetNonHeadProdRestrictions, GetHeadProdRestrictions,
+            InflectionFeatures.ExceptionFeatureCreate
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        self._ValidateParam(features, "features")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        items = self.__ProdRestrictionsFor(features)
+        with self._TransactionCM("Set compound head production restrictions"):
+            self.__SetProdRestrictions(rule, "head", items)
+
+    @OperationsMethod
+    def SetNonHeadProdRestrictions(self, rule_or_hvo, features):
+        """
+        Set the exception features the non-head member must carry
+        (HermitCrab ``NonHeadProdRestrictionsMprFeatures``, HCLoader.cs 1938,
+        2003). Same arguments and rules as ``SetHeadProdRestrictions``.
+
+        See Also:
+            SetHeadProdRestrictions, GetNonHeadProdRestrictions
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        self._ValidateParam(features, "features")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        items = self.__ProdRestrictionsFor(features)
+        with self._TransactionCM("Set compound non-head production restrictions"):
+            self.__SetProdRestrictions(rule, "nonhead", items)
+
+    @OperationsMethod
+    def GetLinker(self, rule_or_hvo, wsHandle=None):
+        """
+        Return the linker form of a compound rule as a string, or None when
+        the rule has no linker.
+
+        Args:
+            rule_or_hvo: The compound rule (or HVO).
+            wsHandle: Writing system to read; defaults to the default
+                vernacular writing system.
+
+        See Also:
+            SetLinker
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        linker = rule.LinkerOA
+        if linker is None:
+            return None
+        ws = self.__VernWS(wsHandle)
+        text = ITsString(linker.Form.get_String(ws)).Text
+        return text if text else None
+
+    @OperationsMethod
+    def SetLinker(self, rule_or_hvo, form, wsHandle=None):
+        """
+        Set (or, with None / "", remove) the linker of a compound rule.
+
+        The linker is stored as an owned MoAffixAllomorph (an IMoForm) whose
+        Form is the linking text, in the default vernacular writing system.
+
+        Args:
+            rule_or_hvo: The compound rule (or HVO).
+            form (str or None): Linker text, e.g. "o". None or "" removes it.
+            wsHandle: Writing system for the text; default vernacular.
+
+        Raises:
+            FP_ReadOnlyError, FP_NullParameterError: as usual.
+
+        Notes:
+            HCLoader does not read LinkerOA: it always inserts the "+"
+            boundary between members (HCLoader.cs 1956, 2017, 2044), so a
+            linker has no effect on HermitCrab output today. It is written
+            because FieldWorks stores it and other consumers (FLEx UI) show
+            it.
+
+            Workaround, not a FLEx-UI path: ``MoForm`` initialisation casts
+            its owner to ``ILexEntry``, so a form cannot be created directly
+            under a rule (InvalidCastException, live probe 2026-12-11). The
+            linker is created under a throwaway ``LexEntry``, moved to
+            ``rule.LinkerOA`` (ownership moves), and the entry is deleted in
+            a ``finally``, all inside one unit of work. No cleaner LCM API
+            was found (see CHANGELOG). The form's ``MorphTypeRA`` is set to
+            "infixing interfix", the morph type FieldWorks defines for an
+            element joining two parts; FieldWorks' own UI has no linker
+            editor in this tree to copy, so that choice is unverified
+            against a FLEx-authored compound.
+
+        See Also:
+            GetLinker
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "MoCompoundRule")
+        with self._TransactionCM("Set compound rule linker"):
+            if not form:
+                if rule.LinkerOA is not None:
+                    rule.LinkerOA = None
+                return
+            self.__WriteLinker(rule, form, wsHandle)
 
     @OperationsMethod
     def CreateAffixTemplate(self, pos_or_hvo, name, description=None):
@@ -1251,6 +1642,10 @@ class MorphRuleOperations(BaseOperations):
             - Simple properties copied: Name, Description (MultiString)
             - Reference property copied: StratumRA
             - Boolean properties copied: Disabled, HeadLast, Final (where applicable)
+            - A compound rule is copied complete: its left, right and result
+              MSAs (part of speech, inflection class, production
+              restrictions) and its linker (a new linker object) are copied,
+              so the duplicate loads in HermitCrab
             - deep=True for affix templates copies PrefixSlotsRS, SuffixSlotsRS,
               ProcliticSlotsRS, EncliticSlotsRS (references to existing slot objects)
 
@@ -1320,6 +1715,24 @@ class MorphRuleOperations(BaseOperations):
                 self._Members(morph_data, "CompoundRulesOS").insert_after(source, duplicate)
             else:
                 morph_data.CompoundRulesOS.Add(duplicate)
+
+            # A rule without its three MSAs cannot be loaded by HermitCrab,
+            # so the copy gets them, filled from the source's.
+            for side in _COMPOUND_MSA_SIDES:
+                new_msa = self.__NewCompoundMsa(duplicate, side)
+                old_msa = self.__MsaFor(source, side)
+                if old_msa is None:
+                    continue
+                if old_msa.PartOfSpeechRA is not None:
+                    new_msa.PartOfSpeechRA = old_msa.PartOfSpeechRA
+                if old_msa.InflectionClassRA is not None:
+                    new_msa.InflectionClassRA = old_msa.InflectionClassRA
+                for restriction in old_msa.ProdRestrictRC:
+                    new_msa.ProdRestrictRC.Add(restriction)
+            if source.LinkerOA is not None:
+                new_linker = self.__NewLinker(
+                    duplicate, source.LinkerOA.MorphTypeRA)
+                new_linker.Form.CopyAlternatives(source.LinkerOA.Form)
 
             return duplicate
 
@@ -1488,6 +1901,165 @@ class MorphRuleOperations(BaseOperations):
         if slots is None:
             return set()
         return {int(item.Hvo) for item in slots}
+
+    # ---- compound rule helpers ----
+
+    def __CheckSide(self, rule, which):
+        if which not in _COMPOUND_MSA_SIDES:
+            raise FP_ParameterError(
+                f"which must be one of {list(_COMPOUND_MSA_SIDES)}; got {which!r}"
+            )
+
+    def __MsaFor(self, rule, which):
+        """The IMoStemMsa on ``which`` (None if absent)."""
+        self.__CheckSide(rule, which)
+        if which == "left":
+            return rule.LeftMsaOA
+        if which == "right":
+            return rule.RightMsaOA
+        if rule.ClassName == "MoEndoCompound":
+            return rule.OverridingMsaOA
+        return rule.ToMsaOA
+
+    def __NewCompoundMsa(self, rule, which):
+        """Create a MoStemMsa and attach it to ``rule`` on ``which``."""
+        with self._TransactionCM("Create compound rule MSA"):
+            msa = self.project.project.ServiceLocator.GetService(IMoStemMsaFactory).Create()
+            if which == "left":
+                rule.LeftMsaOA = msa
+            elif which == "right":
+                rule.RightMsaOA = msa
+            elif rule.ClassName == "MoEndoCompound":
+                rule.OverridingMsaOA = msa
+            else:
+                rule.ToMsaOA = msa
+            return msa
+
+    def __PosFor(self, pos):
+        if pos is None or pos is CLEAR:
+            return None
+        return self._Resolve(pos, "PartOfSpeech")
+
+    def __InflClassFor(self, icl):
+        if icl is None or icl is CLEAR:
+            return None
+        return self._Resolve(icl, "MoInflClass")
+
+    def __ProdRestrictionsFor(self, features):
+        """Resolve a list of exception features; None stays None.
+
+        A string is looked up by name among ProdRestrictOA; any other item
+        must be a member of that list (inflection classes are refused).
+        """
+        if features is None:
+            return None
+        if features is CLEAR:
+            return []
+        morph_data = self.project.lp.MorphologicalDataOA
+        plist = None if morph_data is None else morph_data.ProdRestrictOA
+        members = {} if plist is None else {
+            f.Hvo: f for f in plist.ReallyReallyAllPossibilities
+        }
+        out = []
+        for item in features:
+            if isinstance(item, str):
+                found = self.project.InflectionFeatures.ExceptionFeatureFind(item)
+                if found is None:
+                    raise FP_ParameterError(
+                        f"No exception feature named {item!r}; create it with "
+                        "InflectionFeatures.ExceptionFeatureCreate."
+                    )
+                out.append(found)
+                continue
+            obj = self._Resolve(item, "CmPossibility")
+            if obj.Hvo not in members:
+                raise FP_ParameterError(
+                    f"{getattr(obj, 'ClassName', obj)!r} is not an exception "
+                    "feature of this project (ProdRestrictOA); inflection "
+                    "classes are not production restrictions."
+                )
+            out.append(members[obj.Hvo])
+        return out
+
+    def __ReplaceRC(self, rc, items):
+        with self._TransactionCM("Replace reference collection"):
+            rc.Clear()
+            for it in items:
+                rc.Add(it)
+
+    def __HeadSide(self, rule, role):
+        """Which MSA ("left"/"right") holds the head or non-head set."""
+        head_is_right = True
+        if rule.ClassName == "MoEndoCompound":
+            head_is_right = bool(rule.HeadLast)
+        if role == "head":
+            return "right" if head_is_right else "left"
+        return "left" if head_is_right else "right"
+
+    def __SetProdRestrictions(self, rule, role, items):
+        side = self.__HeadSide(rule, role)
+        msa = self.__MsaFor(rule, side)
+        if msa is None:
+            msa = self.__NewCompoundMsa(rule, side)
+        self.__ReplaceRC(msa.ProdRestrictRC, items)
+
+    def __GetProdRestrictions(self, rule, role):
+        msa = self.__MsaFor(rule, self.__HeadSide(rule, role))
+        return [] if msa is None else list(msa.ProdRestrictRC)
+
+    def __VernWS(self, wsHandle):
+        if wsHandle is None:
+            return self.project.project.DefaultVernWs
+        return self.project._FLExProject__WSHandle(
+            wsHandle, self.project.project.DefaultVernWs)
+
+    def __LinkerMorphType(self):
+        """The morph type a compound linker carries ("infixing interfix").
+
+        FieldWorks defines the interfix morph types for elements that join
+        two parts (MorphTypeSwapLogic.cs, GUID 18d9b1c3-b5b6-4c07-b92c-
+        2fe1d2281bd4); the model types Linker as a MoAffixForm
+        (MasterFieldWorksModel7.0.xml). Resolved by name, as
+        LexEntryOperations does.
+        """
+        mt = find_morph_type(self.project, "infixing interfix")
+        if mt is None:
+            raise FP_ParameterError(
+                "This project has no 'infixing interfix' morph type, which a "
+                "compound linker needs; restore the default morph types."
+            )
+        return mt
+
+    def __NewLinker(self, rule, morph_type=None):
+        """Create an owned linker (MoAffixAllomorph) on ``rule`` and return it."""
+        with self._TransactionCM("Create compound rule linker"):
+            if morph_type is None:
+                morph_type = self.__LinkerMorphType()
+            # MoForm initialisation casts its owner to ILexEntry (live probe,
+            # 2026-12-11: InvalidCastException when the owner is the rule), so
+            # a new form cannot be created directly under a compound rule.
+            # Create it under a throwaway entry, move it to the rule, delete
+            # the entry; all inside the caller's unit of work. The finally
+            # removes the entry even if a step in between raises.
+            sl = self.project.project.ServiceLocator
+            temp_entry = sl.GetService(ILexEntryFactory).Create()
+            try:
+                linker = sl.GetService(IMoAffixAllomorphFactory).Create()
+                temp_entry.LexemeFormOA = linker
+                linker.MorphTypeRA = morph_type
+                rule.LinkerOA = linker
+            finally:
+                temp_entry.Delete()
+            return linker
+
+    def __WriteLinker(self, rule, form, wsHandle):
+        """Set the linker text, creating the owned form if needed."""
+        with self._TransactionCM("Write compound rule linker"):
+            ws = self.__VernWS(wsHandle)
+            linker = rule.LinkerOA
+            if linker is None:
+                linker = self.__NewLinker(rule)
+            linker.Form.set_String(ws, TsStringUtils.MakeString(form, ws))
 
     def __WSHandle(self, wsHandle):
         """Get writing system handle, defaulting to analysis WS."""

@@ -1384,6 +1384,25 @@ unchanged.
 every resolver x wrong-type argument) and
 `tests/operations/test_issue618_resolver_type_check_live.py` (sandbox).
 
+## Category 17: Compound rules created without their MSAs (fx-06)
+
+### [DONE] RESOLVED
+
+`MorphRules.CreateCompoundRule` (and `Duplicate` of a compound rule) made a
+rule with no left, right or result MSA. HermitCrab's loader dereferences all
+three (`HCLoader.LoadEndoCompoundingRule` / `LoadExoCompoundingRule`), so such
+a rule could not be loaded. Both paths now create the three `MoStemMsa`s;
+`Duplicate` also copies part of speech, inflection class, production
+restrictions, `HeadLast` and the linker (as a new object). Authoring setters
+were added (`SetCompoundMsa`, `SetHeadLast`, `Set*ProdRestrictions`,
+`SetLinker`; `CLEAR` removes a single-valued reference).
+
+Known limit: the linker cannot be created directly under a rule (`MoForm`
+casts its owner to `ILexEntry`), so it is built under a throwaway entry, moved
+and the entry deleted. Its morph type is "infixing interfix"; this is not
+verified against a FLEx-authored compound.
+
+
 ---
 
 ## Summary Statistics

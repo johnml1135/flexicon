@@ -168,6 +168,7 @@ from .code.Grammar.EnvironmentOperations import (
 )
 
 from .code.Grammar.MorphRuleOperations import (
+    CLEAR,
     MorphRuleOperations,
 )
 
@@ -448,6 +449,7 @@ from .code.lcm_casting import (
 # cycle2-all-exports.md for the derivation and candidates flagged for a
 # future gated removal.
 __all__ = [
+    "CLEAR",
     "APIHelpFile",
     "AgentOperations",
     "AllProjectNames",

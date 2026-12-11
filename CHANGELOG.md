@@ -15,6 +15,24 @@ Targets 4.14.0.
 
 ### Added
 
+- **Compound rule authoring.** `MorphRules.CreateCompoundRule` now creates the
+  left, right and result MSAs HermitCrab's loader needs (it previously made a
+  rule with no MSAs, which `HCLoader` cannot load) and takes `head_last`,
+  `left_pos`/`right_pos`/`result_pos`, `linker` and head / non-head production
+  restrictions. New: `SetCompoundMsa`, `GetCompoundMsa`, `GetCompoundMsaInfo`,
+  `SetHeadLast`/`GetHeadLast`, `Set/GetHeadProdRestrictions`,
+  `Set/GetNonHeadProdRestrictions`, `SetLinker`/`GetLinker`, and the `CLEAR`
+  sentinel (exported as `flexicon.CLEAR`; also accepted for production
+  restrictions). `Duplicate` of a compound rule now copies the three MSAs
+  (part of speech, inflection class, production restrictions), `HeadLast` and
+  the linker, so the copy loads in HermitCrab.
+  Linker workaround: an LCM form cannot be created directly under a rule
+  (`MoForm` casts its owner to `ILexEntry`), so the linker is created under a
+  throwaway lexical entry, moved to the rule and the entry deleted in a
+  `finally`, inside one unit of work. Its morph type is set to "infixing
+  interfix"; FieldWorks' own UI has no linker editor in the checked source, so
+  this is unverified against a FLEx-authored compound. No cleaner LCM API was
+  found.
 - **Linux support.** flexicon now runs on Linux without a FieldWorks install:
   pythonnet on CoreCLR with the net8 build of SIL.LCModel, selected by
   `sys.platform`. Build the runtime directory with
