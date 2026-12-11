@@ -155,6 +155,14 @@ class TestMultiSubruleLive:
         assert proj.lp.PhonologicalDataOA.ContextsOS.Count == pool_before - 2
         assert _first_guid(r.RightHandSidesOS[0].LeftContextOA) == g[2]
 
+        # forward move (from < to): the first goes after the second
+        first_before = [r.Guid for r in _reload(proj, guid).RightHandSidesOS]
+        ops.MoveSubrule(guid, 0, 1)
+        first_after = [r.Guid for r in _reload(proj, guid).RightHandSidesOS]
+        assert first_after == [first_before[1], first_before[0]]
+        ops.MoveSubrule(guid, 0, 1)  # restore the order
+        assert [r.Guid for r in _reload(proj, guid).RightHandSidesOS] == first_before
+
         # rewire the second sub-rule through WireRule(rhs_index=1)
         ops.WireRule(guid, output_change=[NC(nc[0])], rhs_index=1)
         r = _reload(proj, guid)

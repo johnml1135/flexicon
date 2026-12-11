@@ -162,9 +162,31 @@ class TestAddSubrule:
         assert list(rhs.ReqRuleFeatsRC) == [feat_req]
         assert list(rhs.ExclRuleFeatsRC) == [feat_excl]
 
-    def test_boundary_in_change_is_refused(self, env):
+    def test_boundary_in_change_is_refused_and_rule_unchanged(self, env):
+        env.ops.AddSubrule(env.rule, output_change=[_seg("x")])
         with pytest.raises(FP_ParameterError):
             env.ops.AddSubrule(env.rule, output_change=[Boundary("+")])
+        assert env.ops.GetSubruleCount(env.rule) == 1
+        assert env.rhs_f.created and len(env.rhs_f.created) == 1
+
+    def test_malformed_context_element_leaves_rule_unchanged(self, env):
+        with pytest.raises(FP_ParameterError):
+            env.ops.AddSubrule(env.rule, left_context=["not an element"])
+        assert env.ops.GetSubruleCount(env.rule) == 0
+
+    def test_failure_while_wiring_removes_the_half_built_subrule(
+            self, env, monkeypatch):
+        # Something the pre-check cannot see (an unresolvable phoneme)
+        # fails after the sub-rule is inserted: it must be taken out again.
+        def boom(obj, cls, allow_none=False):
+            if cls == "PhPhoneme":
+                raise FP_ParameterError("no such phoneme")
+            return obj
+        env.ops.AddSubrule(env.rule)
+        monkeypatch.setattr(env.ops, "_Resolve", boom)
+        with pytest.raises(FP_ParameterError):
+            env.ops.AddSubrule(env.rule, output_change=[_seg("x")])
+        assert env.ops.GetSubruleCount(env.rule) == 1
 
     def test_requires_write_enabled(self, env):
         env.project.writeEnabled = False
@@ -233,8 +255,15 @@ class TestSetDeleteMove:
         with pytest.raises(IndexError):
             env.ops.DeleteSubrule(env.rule, 1)
 
+    def test_delete_last_subrule_is_refused(self, env):
+        env.ops.AddSubrule(env.rule)
+        with pytest.raises(FP_ParameterError):
+            env.ops.DeleteSubrule(env.rule, 0)
+        assert env.ops.GetSubruleCount(env.rule) == 1
+
     @pytest.mark.parametrize("frm,to,expected", [
         (0, 2, "bca"), (2, 0, "cab"), (0, 1, "bac"), (1, 1, "abc"),
+        (1, 2, "acb"),
     ])
     def test_move(self, env, frm, to, expected):
         subs = {n: env.ops.AddSubrule(env.rule) for n in "abc"}
@@ -277,3 +306,53 @@ class TestRuleFeature:
         env.project.lp.PhonologicalDataOA.PhonRuleFeatsOA = None
         with pytest.raises(FP_ParameterError):
             env.ops.GetOrCreateRuleFeature(_obj("MoInflClass"))
+
+
+class _Narrowing:
+    """A PossibilitiesOS item as pythonnet hands it back: the base
+    ICmPossibility, with ItemRA only on the narrowed concrete type."""
+
+    def __init__(self, typed):
+        self._typed = typed
+        self.Guid = typed.Guid
+
+
+class TestConcreteNarrowing:
+    def test_existing_rule_feature_is_found_through_the_concrete_type(
+            self, env, monkeypatch):
+        import flexicon.code.Grammar.PhonologicalRuleOperations as m
+        monkeypatch.setattr(m, "concrete", lambda o: getattr(o, "_typed", o))
+        infl = _obj("MoInflClass", Name=SimpleNamespace(text="Class1"))
+        existing = _Narrowing(_obj("PhPhonRuleFeat", ItemRA=infl))
+        env.feats.PossibilitiesOS.Add(existing)
+        assert env.ops.GetOrCreateRuleFeature(infl) is existing
+        assert env.feat_f.created == []
+        assert env.feats.PossibilitiesOS.Count == 1
+
+
+class _Pool(_Seq):
+    def contains(self, x):
+        return x in self.items
+
+    def remove(self, x):
+        self.items.remove(x)
+
+
+class TestPoolCleanupOnDelete:
+    def test_iteration_context_members_leave_the_pool(self, env, monkeypatch):
+        import flexicon.code.Grammar.PhonologicalRuleOperations as m
+        monkeypatch.setattr(m, "concrete", lambda o: o)
+        inner = SimpleNamespace(ClassName="PhSimpleContextSeg")
+        iteration = SimpleNamespace(ClassName="PhIterationContext",
+                                    MemberRA=inner)
+        plain = SimpleNamespace(ClassName="PhSimpleContextSeg")
+        seq = SimpleNamespace(ClassName="PhSequenceContext",
+                              MembersRS=[iteration, plain])
+        pool = _Pool([iteration, inner, plain])
+        env.project.lp.PhonologicalDataOA.ContextsOS = pool
+        monkeypatch.setattr(env.ops, "_Members", lambda owner, name: pool)
+        env.ops.AddSubrule(env.rule)
+        doomed = env.ops.AddSubrule(env.rule)
+        doomed.LeftContextOA = seq
+        env.ops.DeleteSubrule(env.rule, 1)
+        assert pool.items == []

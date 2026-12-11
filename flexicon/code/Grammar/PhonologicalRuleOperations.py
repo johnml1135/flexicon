@@ -1613,10 +1613,12 @@ class PhonologicalRuleOperations(BaseOperations):
             HCLoader (LoadRewriteRule) reads exactly these per sub-rule:
             InputPOSesRC, ReqRuleFeatsRC, ExclRuleFeatsRC, StrucChangeOS,
             LeftContextOA and RightContextOA; all are settable here.
-            Everything is resolved before the sub-rule unit of work opens, so
-            a bad argument leaves the rule untouched; the one side effect is
-            that a rule feature missing for a given inflection class / MPR
-            feature is created while resolving.
+            Everything is resolved and the pattern elements are type-checked
+            before the sub-rule unit of work opens, and if wiring still fails
+            the half-built sub-rule is removed again, so a bad argument
+            leaves the rule untouched; the one side effect is that a rule
+            feature missing for a given inflection class / MPR feature is
+            created while resolving.
 
         Example:
             >>> rule = project.PhonRules.Create("t-deletion")
@@ -1648,14 +1650,21 @@ class PhonologicalRuleOperations(BaseOperations):
         poses = self.__CollectPoses(input_poses)
         req = self.__CollectRuleFeatures(required_features)
         excl = self.__CollectRuleFeatures(excluded_features)
+        self.__CheckPatternElements(output_change, left_context, right_context)
 
         with self._TransactionCM("Add phonological sub-rule"):
             rhs = rhs_factory.Create()
             # Attach BEFORE further property writes (Phase 2 ownership rule).
             rule.RightHandSidesOS.Insert(index, rhs)
-            self.__WireRhsSlots(rhs, output_change, left_context,
-                                right_context, replace=False)
-            self.__SetRhsConstraints(rhs, poses, req, excl)
+            try:
+                self.__WireRhsSlots(rhs, output_change, left_context,
+                                    right_context, replace=False)
+                self.__SetRhsConstraints(rhs, poses, req, excl)
+            except BaseException:
+                # Not undoable in Phase 1, so the bracket cannot roll back:
+                # take the half-built sub-rule out again before re-raising.
+                rule.RightHandSidesOS.RemoveAt(index)
+                raise
             return rhs
 
     @OperationsMethod
@@ -1701,9 +1710,12 @@ class PhonologicalRuleOperations(BaseOperations):
         ``PhonologicalDataOA.ContextsOS`` pool; those are removed too so the
         pool does not leak (as ``WireRule`` mode="replace" does, issue #134).
 
+        The last remaining sub-rule is never deleted (FP_ParameterError): a
+        regular rule with no sub-rule is not valid for HermitCrab or FLEx.
+
         Raises:
-            FP_ReadOnlyError, FP_NullParameterError, FP_ParameterError: as
-                usual.
+            FP_ReadOnlyError, FP_NullParameterError: as usual.
+            FP_ParameterError: rhs_index is the rule's only sub-rule.
             IndexError: If rhs_index is out of range.
 
         See Also:
@@ -1713,6 +1725,12 @@ class PhonologicalRuleOperations(BaseOperations):
         self._ValidateParam(rule_or_hvo, "rule_or_hvo")
         rule = self._Resolve(rule_or_hvo, "PhSegmentRule")
         rhs = self.__RhsAt(rule, rhs_index)
+        if rule.RightHandSidesOS.Count == 1:
+            raise FP_ParameterError(
+                "Cannot delete the last sub-rule: a regular rule needs at "
+                "least one (HermitCrab and FLEx assume one). Use WireRule to "
+                "replace its contents, or delete the rule."
+            )
         with self._TransactionCM("Delete phonological sub-rule"):
             self.__CleanupSequenceContextMembers(rhs.LeftContextOA)
             self.__CleanupSequenceContextMembers(rhs.RightContextOA)
@@ -1793,6 +1811,28 @@ class PhonologicalRuleOperations(BaseOperations):
                 f"sub-rule(s)."
             )
         return rhs_seq[rhs_index]
+
+    def __CheckPatternElements(self, output_change, left_context, right_context):
+        """Refuse a malformed pattern before anything is written."""
+        for elem in output_change or []:
+            if isinstance(elem, Boundary):
+                raise FP_ParameterError(
+                    "Boundary elements cannot appear in the structural "
+                    "change -- only in left/right contexts."
+                )
+        for slot, elems in (("output_change", output_change),
+                            ("left_context", left_context),
+                            ("right_context", right_context)):
+            for i, elem in enumerate(elems or []):
+                if not isinstance(elem, (Seg, NC, Boundary)):
+                    raise FP_ParameterError(
+                        f"{slot}[{i}]: pattern element must be Seg, NC, or "
+                        f"Boundary, got {type(elem).__name__}"
+                    )
+                if isinstance(elem, Seg) and isinstance(elem.phoneme, (list, tuple)):
+                    raise FP_ParameterError(
+                        f"{slot}[{i}]: Seg.phoneme must be a single phoneme."
+                    )
 
     def __CollectPoses(self, poses):
         return [self._Resolve(p, "PartOfSpeech") for p in (poses or [])]
@@ -1946,7 +1986,9 @@ class PhonologicalRuleOperations(BaseOperations):
     def __CleanupSequenceContextMembers(self, ctx):
         """
         If ``ctx`` is an IPhSequenceContext, remove its MembersRS items
-        from PhPhonData.ContextsOS. No-op for None or for single-context
+        (and the member of any PhIterationContext among them, or of a
+        PhIterationContext ``ctx`` itself) from PhPhonData.ContextsOS.
+        No-op for None or for single-context
         cases (where ``ctx`` is an IPhSimpleContext* owned directly by
         the rhs.LeftContextOA / RightContextOA OwningAtomic, so nulling
         the slot already detaches it). (issue #134)
@@ -1963,16 +2005,24 @@ class PhonologicalRuleOperations(BaseOperations):
         # (PhSimpleContextNC / PhSimpleContextSeg / PhSimpleContextBdry)
         # have no MembersRS and own their own state via rhs's
         # OwningAtomic slot, so they don't need this cleanup.
-        if ctx.ClassName != "PhSequenceContext":
+        if ctx.ClassName not in ("PhSequenceContext", "PhIterationContext"):
             return
         phon_data = self.project.lp.PhonologicalDataOA
         if phon_data is None:
             return
-        seq_typed = concrete(ctx)
+        typed = concrete(ctx)
         # Snapshot the members because RemoveAt would shift indices,
         # and MembersRS may stop being readable once the sequence is
         # detached. Copy refs out, then remove from ContextsOS.
-        members_to_remove = list(seq_typed.MembersRS)
+        if ctx.ClassName == "PhSequenceContext":
+            members_to_remove = list(typed.MembersRS)
+        else:
+            members_to_remove = [typed.MemberRA]
+        # A PhIterationContext (authored in the FLEx UI) refers to its own
+        # repeated member, which also lives in the pool: take it along.
+        for member in list(members_to_remove):
+            if member is not None and member.ClassName == "PhIterationContext":
+                members_to_remove.append(concrete(member).MemberRA)
         # MembersRS hands back its own proxies, not ContextsOS's: remove each
         # by HVO, and leave one that is no longer in ContextsOS alone.
         contexts_pool = self._Members(phon_data, "ContextsOS")
