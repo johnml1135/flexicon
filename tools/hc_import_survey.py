@@ -89,6 +89,21 @@ def survey_one(fpc_dir, hc_dll, rel, work):
     return "identical", ""
 
 
+IMPORT_TIMEOUT_S = 300
+
+
+def _run_import(gdir, name, projects):
+    """Run the importer CLI on one grammar; None when it exceeds IMPORT_TIMEOUT_S."""
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "flexicon.importers.hermitcrab",
+             os.path.join(gdir, "grammar.xml"), projects, "--name", name],
+            capture_output=True, text=True, env=dict(os.environ, FLEXICON_PROJECTS_DIR=projects),
+            timeout=IMPORT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None
+
+
 def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
     """A grammar with no witness has nothing to compare with: import it, then let
     hc-project load the result with HCLoader. Returns (status, detail): imported (HCLoader
@@ -97,10 +112,9 @@ def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
     gdir = os.path.join(fpc_dir, rel)
     name = rel.replace("/", "_").replace("-", "")[-40:]
     projects = os.path.join(work, "Projects")
-    r = subprocess.run(
-        [sys.executable, "-m", "flexicon.importers.hermitcrab",
-         os.path.join(gdir, "grammar.xml"), projects, "--name", name],
-        capture_output=True, text=True, env=dict(os.environ, FLEXICON_PROJECTS_DIR=projects))
+    r = _run_import(gdir, name, projects)
+    if r is None:
+        return "failed", "import timed out after %d s" % IMPORT_TIMEOUT_S
     if r.returncode == 7:
         return "refused", r.stderr.strip().splitlines()[0].replace("REFUSED ", "")
     if r.returncode != 0:
