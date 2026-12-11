@@ -8,7 +8,7 @@
 #   Platform: Python.NET (CoreCLR)
 #             SIL.LCModel 11 (net8)
 #
-#   Copyright 2025
+#   Copyright 2026
 #
 
 """
@@ -29,12 +29,9 @@ the fix. There is no fallback to a degraded mode: a half-initialised ICU or
 SLDR makes LCM rename the project's writing-system files (issue #249).
 """
 
-import glob
-import json
 import logging
 import os
 import sys
-import tempfile
 
 logger = logging.getLogger(__name__)
 
@@ -139,23 +136,20 @@ def GetProjectsDir():
 
 
 def _runtimeconfig_path(lcm_dir):
-    """Path of a runtimeconfig.json for CoreCLR; written if the publish did not."""
+    """
+    Path of the runtimeconfig.json written by publish-lcm.sh.
+
+    Required, not synthesised: a config written on the fly would hide a
+    directory that was not built by the publish script (and so may lack other
+    pieces the script adds).
+    """
     shipped = os.path.join(lcm_dir, "flexicon.runtimeconfig.json")
-    if os.path.isfile(shipped):
-        return shipped
-    # rollForward=Major lets a machine with only a newer runtime (the net8
-    # assemblies run unchanged on 9 and 10) host the library.
-    cfg = {
-        "runtimeOptions": {
-            "tfm": "net8.0",
-            "rollForward": "Major",
-            "framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"},
-        }
-    }
-    path = os.path.join(tempfile.mkdtemp(prefix="flexicon-"), "flexicon.runtimeconfig.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f)
-    return path
+    if not os.path.isfile(shipped):
+        raise FLExLinuxRuntimeError(
+            "%s ('%s') has no flexicon.runtimeconfig.json. %s"
+            % (LCM_DIR_ENV_VAR, lcm_dir, FIX_HINT)
+        )
+    return shipped
 
 
 def load_coreclr():
@@ -165,10 +159,23 @@ def load_coreclr():
     A runtime already loaded by the host process (for example one the caller
     chose with ``pythonnet.load``) is left alone.
     """
+    if not sys.platform.startswith("linux"):
+        raise FLExLinuxRuntimeError(
+            "flexicon supports Windows and Linux; platform '%s' (for example "
+            "macOS) is not supported." % sys.platform
+        )
     lcm_dir = GetLcmDir()
     import pythonnet
 
-    if pythonnet.get_runtime_info() is None:
+    info = pythonnet.get_runtime_info()
+    if info is not None and info.kind != "CoreCLR":
+        raise FLExLinuxRuntimeError(
+            "pythonnet is already running on the '%s' runtime, but the net8 "
+            "SIL.LCModel needs CoreCLR. Load flexicon before anything else "
+            "starts a .NET runtime, and unset PYTHONNET_RUNTIME (or set it to "
+            "coreclr)." % info.kind
+        )
+    if info is None:
         logger.info("Loading CoreCLR (runtime config for %s)", lcm_dir)
         try:
             pythonnet.load("coreclr", runtime_config=_runtimeconfig_path(lcm_dir))

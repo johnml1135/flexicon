@@ -31,12 +31,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install "pythonnet>=3.0.3,<3.2" pytest pytest-mock
 
+      # The libicu70-fw deb is pinned by sha256 in scripts/linux/publish-lcm.sh;
+      # keep the cache key in step with ICU_DEB_SHA256 there.
+      - name: Cache the libicu70-fw deb
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/flexicon
+          key: libicu70-fw-b3b44b28904ad13ebeaf4907a28d723dc8ac20e425a279566713d6d6b807a6fb
+
       - name: Build the LCM directory (net8 LCModel, SIL ICU 70)
         run: |
           scripts/linux/publish-lcm.sh "$RUNNER_TEMP/flexicon-lcm" --icu-download
           echo "FLEXICON_LCM_DIR=$RUNNER_TEMP/flexicon-lcm" >> "$GITHUB_ENV"
 
       - name: Live smoke test
+        env:
+          FLEXICON_REQUIRE_LINUX_SMOKE: "1"
         run: python -m pytest tests/test_linux_smoke.py -m requires_live_project -q
 
       - name: Offline suite

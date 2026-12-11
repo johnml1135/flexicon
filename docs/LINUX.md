@@ -55,3 +55,24 @@ The smoke test makes a blank project with raw LCM, adds a phoneme, a part of
 speech and an entry through flexicon's Operations, saves, reopens and reads
 them back. The `requires_live_project` tests need the Windows Target/Sena 3
 fixtures and do not run on Linux.
+
+## Licences
+
+`publish-lcm.sh` redistributes third-party files into `FLEXICON_LCM_DIR` and
+copies their licence texts to `FLEXICON_LCM_DIR/LICENSES/`.
+
+- **SIL ICU 70** (`libicu*.so.70`, `IcuData/`): SIL's build of ICU, under the
+  ICU licence and the Unicode licences in the libicu70-fw package's
+  `copyright` file. The script refuses to publish without that text
+  (`--icu-license FILE` with `--icu-dir`).
+- **SIL.LCModel, SIL.LCModel.Core, SIL.LCModel.Utils, SIL.Core,
+  SIL.WritingSystems, icu.net**: the NuGet packages declare an MIT licence
+  expression (their `.nuspec` files are copied); the upstream liblcm
+  repository is LGPL-2.1. Check upstream before redistributing the directory.
+- flexicon is LGPL-2.1-or-later (`LICENSE.txt`).
+
+The directory is a build output; do not commit it. `NOTICE` lists these
+components.
+
+The publish step does not use a NuGet lock file: package versions are pinned
+exactly in `scripts/linux/lcm-publish/Flexicon.Headless.csproj` instead.
