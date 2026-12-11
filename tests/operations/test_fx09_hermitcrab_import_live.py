@@ -95,6 +95,8 @@ def test_import_projects_like_the_witness(live_runtime, case, tmp_path):
 
     gdir = os.path.join(FPC_DIR, case)
     name = os.path.basename(case).replace("-", "")[:40]
+    from flexicon.importers.hermitcrab_parse import parse_grammar
+    model = parse_grammar(os.path.join(gdir, "grammar.xml"))   # the grammar's own numbers
     report = ImportHermitCrabGrammar(os.path.join(gdir, "grammar.xml"), live_runtime, name)
     assert os.path.exists(report["project"])
     assert report["counts"].get("PhPhoneme", 0) >= 1
@@ -103,8 +105,11 @@ def test_import_projects_like_the_witness(live_runtime, case, tmp_path):
     project = FLExProject()
     project.OpenProject(name, writeEnabled=False)
     try:
-        assert len(list(project.Phonemes.GetAll())) == report["counts"]["PhPhoneme"]
-        assert len(list(project.LexEntry.GetAll())) == report["counts"]["LexEntry"]
+        # Compared with the grammar.xml, not with the importer's own bookkeeping.
+        assert len(list(project.Phonemes.GetAll())) == len(model.phonemes)
+        assert len(list(project.LexEntry.GetAll())) == len(model.entries) + len(model.morph_rules)
+        assert len(list(project.NaturalClasses.GetAll())) == \
+            len(model.seg_classes) + len(model.feat_classes)
     finally:
         project.CloseProject()
 
