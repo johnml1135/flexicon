@@ -255,8 +255,19 @@ def head_slices(root, keys):
     return [unicodedata.normalize("NFD", x) for x in out]
 
 
+def _has_head(root):
+    """Any head-feature or stem-name construct at all (cheap; lets a grammar without any skip the
+    quadratic id resolution of canon_tree, which a 10k-entry lexicon otherwise pays twice)."""
+    return (root.find(".//HeadFeatures/*") is not None or root.find(".//StemNames/*") is not None
+            or any(root.find(".//" + t + "/FeatureValue") is not None
+                   for t in ("AssignedHeadFeatures", "RequiredHeadFeatures", "OutputHeadFeatures"))
+            or root.find(".//*[@stemName]") is not None or root.find(".//*[@requiredStemName]") is not None)
+
+
 def load_head(path, grammar=False):
     root = ET.parse(path).getroot()
+    if not _has_head(root):
+        return root, None
     if grammar:
         _as_loaded(root)
     keys = _owner_keys(root, grammar)
@@ -266,6 +277,8 @@ def load_head(path, grammar=False):
 
 def head_slice_list(path, grammar=False):
     root, keys = load_head(path, grammar)
+    if keys is None:                # no head construct: nothing to list
+        return []
     return sorted(head_slices(root, keys))
 
 
