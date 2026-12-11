@@ -182,8 +182,8 @@ def pos_env(monkeypatch):
     }
     ops = POSOperations(_project(factories=factories))
     _wire(ops, monkeypatch)
-    monkeypatch.setattr(m.TsStringUtils, "MakeString",
-                        staticmethod(lambda t, ws: t), raising=False)
+    monkeypatch.setattr(m, "TsStringUtils",
+                        SimpleNamespace(MakeString=lambda t, ws: t))
     applied = []
     monkeypatch.setattr(ops, "_CastFsFeatStruc", lambda r: r)
     monkeypatch.setattr(

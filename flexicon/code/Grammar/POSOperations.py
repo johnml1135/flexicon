@@ -1078,6 +1078,9 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
             abbreviation (str, optional): Abbreviation (analysis WS).
             regions (list of dict, optional): ``MakeFeatStruc``-shaped
                 specs (``{feature_guid: value_guid}``), one new region each.
+                When given, LCM's seeded empty region is removed so the
+                stem name has exactly these. When omitted, the seeded empty
+                region stays (HCLoader ignores empty regions).
 
         Returns:
             IMoStemName: The new stem name, attached to
@@ -1126,6 +1129,13 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
                 stem_name.Abbreviation.set_String(
                     wsHandle, TsStringUtils.MakeString(abbreviation, wsHandle)
                 )
+            if regions:
+                # LCM seeds a new stem name with one empty region (as the
+                # FLEx UI expects); drop it so the regions are exactly the
+                # ones the caller asked for.
+                for seeded in list(stem_name.RegionsOC):
+                    if seeded.IsEmpty:
+                        stem_name.RegionsOC.Remove(seeded)
             for spec in regions:
                 self.__NewRegion(stem_name, spec)
             return stem_name
