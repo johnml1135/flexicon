@@ -116,7 +116,9 @@ def test_endo_and_exo_rules_round_trip_through_save_and_reopen(live_runtime):
         # Edits and delete, read back again in the same session.
         rules.SetHeadLast(e, True)
         assert rules.GetHeadLast(e) is True
-        assert rules.GetHeadProdRestrictions(e) == []
+        # the stored sets stay on their sides; the head view follows the flag
+        assert [f.Guid for f in rules.GetHeadProdRestrictions(e)] == [reg_guid]
+        assert [f.Guid for f in rules.GetNonHeadProdRestrictions(e)] == [irr_guid]
         rules.SetLinker(e, None)
         assert rules.GetLinker(e) is None
         rules.SetCompoundMsa(e, "left", part_of_speech=CLEAR)
