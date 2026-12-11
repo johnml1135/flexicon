@@ -28,6 +28,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hcxml_norm_diff  # noqa: E402
+import hcxml_slice_diff  # noqa: E402
 
 
 def grammars(fpc_dir, witnessed=True):
@@ -86,6 +87,13 @@ def survey_one(fpc_dir, hc_dll, rel, work):
     if d:
         return "differ", "%d diff lines; first: %s" % (
             len(d), next((x for x in d[2:] if x[:1] in "+-" and x[:3] not in ("+++", "---")), ""))
+    # Also hold the import to grammar.xml itself on the constructs HCLoader reads back verbatim.
+    try:
+        sd = hcxml_slice_diff.diff(os.path.join(gdir, "grammar.xml"), ours)
+    except Exception as e:  # noqa: BLE001
+        return "failed", "slice compare: %s" % str(e).strip().splitlines()[0]
+    if sd:
+        return "differ", "process subrules differ from grammar.xml: %d lines" % len(sd)
     return "identical", ""
 
 
@@ -108,7 +116,7 @@ def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
     """A grammar with no witness has nothing to compare with: import it, then let
     hc-project load the result with HCLoader. Returns (status, detail): imported (HCLoader
     loaded it with 0 diagnostics) | loaddiag (loaded but HCLoader dropped items) |
-    refused | failed."""
+    differ (an affix-process subrule is not what grammar.xml says) | refused | failed."""
     gdir = os.path.join(fpc_dir, rel)
     name = rel.replace("/", "_").replace("-", "")[-40:]
     projects = os.path.join(work, "Projects")
@@ -119,14 +127,20 @@ def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
         return "refused", r.stderr.strip().splitlines()[0].replace("REFUSED ", "")
     if r.returncode != 0:
         return "failed", (r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1]
+    ours = os.path.join(work, name + "-ours.xml")
     try:
-        line = project_with_hc(hc_dll, os.path.join(projects, name, name + ".fwdata"),
-                               os.path.join(work, name + "-ours.xml"))
+        line = project_with_hc(hc_dll, os.path.join(projects, name, name + ".fwdata"), ours)
+        sd = hcxml_slice_diff.diff(os.path.join(gdir, "grammar.xml"), ours)
+        nproc = hcxml_slice_diff.count(os.path.join(gdir, "grammar.xml"))
     except Exception as e:  # noqa: BLE001
-        return "failed", "hc-project: %s" % str(e).strip().splitlines()[0]
+        return "failed", "hc-project/compare: %s" % str(e).strip().splitlines()[0]
     shutil.rmtree(os.path.join(projects, name), ignore_errors=True)
     diag = line.rsplit("diagnostics=", 1)[-1].split()[0] if "diagnostics=" in line else "?"
-    return ("imported", "") if diag == "0" else ("loaddiag", "diagnostics=%s" % diag)
+    if sd:
+        return "differ", "process subrules differ from grammar.xml: %d lines" % len(sd)
+    if diag != "0":
+        return "loaddiag", "diagnostics=%s" % diag
+    return "imported", ("%d process subrules equal grammar.xml" % nproc) if nproc else ""
 
 
 def main(argv=None):
@@ -166,10 +180,10 @@ def main(argv=None):
             shutil.rmtree(work, ignore_errors=True)
     if a.no_witness:
         print("\nTotal %d without a witness: imported %d (loaded by HCLoader, 0 diagnostics), "
-              "loaddiag %d, refused %d, failed %d" % (
-                  len(rows), counts["imported"], counts["loaddiag"], counts["refused"],
-                  counts["failed"]))
-        return 0 if not counts["failed"] else 3
+              "loaddiag %d, differ %d, refused %d, failed %d" % (
+                  len(rows), counts["imported"], counts["loaddiag"], counts["differ"],
+                  counts["refused"], counts["failed"]))
+        return 0 if not counts["failed"] and not counts["differ"] else 3
     print("\nTotal %d: identical %d, differ %d, refused %d, failed %d" % (
         len(rows), counts["identical"], counts["differ"], counts["refused"], counts["failed"]))
     return 0 if not counts["differ"] and not counts["failed"] else 3

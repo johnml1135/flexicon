@@ -1,0 +1,108 @@
+#
+#   hcxml_slice_diff.py
+#
+#   Tool: compare the affix-process subrules of a HermitCrab grammar.xml with
+#         the same subrules in an HCLoader projection of the imported project.
+#
+#         fpc has no FieldWorks witness for most grammars (none at all for
+#         affix processes), so there is nothing to run tools/hcxml_norm_diff.py
+#         against. grammar.xml itself cannot stand in for a whole witness
+#         (HCLoader adds strata, boundary definitions, null-boundary quantifiers
+#         around stem patterns, ...), but the input and output of an affix
+#         PROCESS is not rewritten by HCLoader: each input part and each output
+#         action is read back as it was authored (HCLoader.cs 1383-1489). This
+#         tool therefore compares just those, strictly: every id and IDREF is
+#         first resolved to a content key by hcxml_norm_diff (a wrong natural
+#         class, segment or copy index is a diff), the copy/modify index becomes
+#         the position of the input part it names, and the subrules of each
+#         side are compared as a multiset (rule and subrule order is not data;
+#         what is in a subrule, and in what order, is).
+#
+#         A subrule is a process subrule when it is not "insert one affix form
+#         around the whole stem": it has several input parts or an output other
+#         than InsertSegments + CopyFromInput. The same predicate is applied to
+#         both sides.
+#
+#         Calibrated on the FieldWorks witnesses: applied to a witness
+#         projection against its own grammar.xml it reports no process
+#         subrule and no difference (see the tests).
+#
+#   Platform: Python (no FieldWorks needed)
+#
+#   Copyright 2026
+#
+
+import collections
+import copy
+import difflib
+import sys
+import xml.etree.ElementTree as ET
+
+import hcxml_norm_diff as nd
+
+
+def _is_process(sub):
+    inp = sub.find("MorphologicalInput")
+    out = sub.find("MorphologicalOutput")
+    seqs = inp.findall("PhoneticSequence")
+    names = [k.tag for k in out]
+    return not (len(seqs) == 1 and names in (["InsertSegments", "CopyFromInput"],
+                                              ["CopyFromInput", "InsertSegments"]))
+
+
+def _strip_ids(el):
+    for e in el.iter():
+        e.attrib.pop("id", None)
+    return el
+
+
+def slices(root):
+    """The process subrules of an already normalised tree, one string each: the rule's
+    categories, the input parts, and the output actions with a copy or modify index
+    replaced by the position of the part it names."""
+    out = []
+    for rule in root.iter("MorphologicalRule"):
+        for sub in rule.iter("MorphologicalSubrule"):
+            if not _is_process(sub):
+                continue
+            inp = copy.deepcopy(sub.find("MorphologicalInput"))
+            outp = copy.deepcopy(sub.find("MorphologicalOutput"))
+            ids = [q.get("id") for q in sub.find("MorphologicalInput").findall("PhoneticSequence")]
+            for k in outp:
+                if k.get("index") is not None:
+                    k.set("index", "part%d" % ids.index(k.get("index")))
+            _strip_ids(inp)
+            _strip_ids(outp)
+            head = "rule requiredPartsOfSpeech=%s outputPartOfSpeech=%s" % (
+                rule.get("requiredPartsOfSpeech"), rule.get("outputPartOfSpeech"))
+            out.append("\n".join([head, ET.tostring(inp, encoding="unicode").strip(),
+                                  ET.tostring(outp, encoding="unicode").strip()]))
+    return out
+
+
+def load(path):
+    root = ET.parse(path).getroot()
+    nd.canon_tree(root)            # normalises in place (ids and references to content keys)
+    return root
+
+
+def diff(grammar_xml, projection_xml):
+    """Unified diff lines between the grammar's and the projection's process subrules
+    (empty when they hold the same multiset)."""
+    want = sorted(slices(load(grammar_xml)))
+    got = sorted(slices(load(projection_xml)))
+    if want == got:
+        return []
+    return list(difflib.unified_diff(
+        "\n---\n".join(want).splitlines(), "\n---\n".join(got).splitlines(),
+        "grammar.xml", "projection", lineterm="", n=2))
+
+
+def count(grammar_xml):
+    return len(slices(load(grammar_xml)))
+
+
+if __name__ == "__main__":
+    d = diff(sys.argv[1], sys.argv[2])
+    print("\n".join(d) if d else "NO DIFFERENCES in %d process subrules" % count(sys.argv[1]))
+    sys.exit(1 if d else 0)

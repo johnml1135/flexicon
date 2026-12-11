@@ -147,12 +147,38 @@ class Env:
 
 
 @dataclass
+class ProcPart:
+    """One input part of an affix process (one PhoneticSequence of the input)."""
+    kind: str              # any | ctx | seq | iter
+    items: tuple = ()      # the Ctx elements: one for ctx and iter, several for seq
+    min: int = 0
+    max: int = -1
+
+
+@dataclass
+class ProcAction:
+    """One output action of an affix process."""
+    kind: str              # copy | insert | insertnc | modify
+    index: int = None      # copy, modify: the input part (0-based)
+    items: tuple = ()      # insert: ("seg", segment id) or ("bdry", "+")
+    nc: str = None         # insertnc, modify: the natural class id
+
+
+@dataclass
+class Process:
+    inputs: list
+    outputs: list
+    redup: str = "implicit"   # MorphologicalOutput@redupMorphType
+
+
+@dataclass
 class Subrule:
     id: str
-    prefix: bool
+    prefix: bool           # None for an affix process whose direction the grammar does not give
     shape: str
     required_mpr: list
     environments: list
+    process: Process = None
 
 
 @dataclass
@@ -164,6 +190,17 @@ class MorphRule:
     gloss: str
     subrules: list
     derivational: bool = False
+    name: str = None
+
+    @property
+    def is_process(self):
+        return any(s.process is not None for s in self.subrules)
+
+    @property
+    def direction(self):
+        """True for a prefix, False for a suffix, None when the subrules give none."""
+        known = {s.prefix for s in self.subrules if s.prefix is not None}
+        return known.pop() if len(known) == 1 else None
 
 
 @dataclass
@@ -810,7 +847,7 @@ class _Parser:
             self.refuse(el, "requiredMPRFeatures differ across subrules (FieldWorks' "
                             "FromProdRestrictRC applies to the whole affix)")
         return MorphRule(ident, req, out, (el.findtext("MorphemeId") or None),
-                         (el.findtext("Gloss") or None), subs)
+                         (el.findtext("Gloss") or None), subs, name=_name(el))
 
     def subrule(self, el, rule_id, m):
         ident = el.get("id")
@@ -831,33 +868,26 @@ class _Parser:
             if f not in mprs:
                 self.refuse(inp, 'requiredMPRFeatures names unknown feature "%s"' % f)
         seqs = inp.findall("PhoneticSequence")
-        if len(seqs) != 1:
-            self.refuse(inp, "MorphologicalInput has %d PhoneticSequence parts (an "
-                             "affix process, reduplication or infix, is not yet "
-                             "imported)" % len(seqs))
         out = el.find("MorphologicalOutput")
         if out.get("MPRFeatures") is not None:
             self.refuse(out, "MPRFeatures on an affix output (an inflectional affix "
                              "cannot set MPR features in FieldWorks)", "MPRFeatures")
-        if out.get("redupMorphType") not in (None, "implicit"):
-            self.refuse(out, "redupMorphType", "redupMorphType")
         kids = list(out)
         names = [k.tag for k in kids]
-        if names == ["InsertSegments", "CopyFromInput", "InsertSegments"]:
-            self.refuse(out, "a circumfix output is not yet imported")
+        plain_shapes = (["InsertSegments", "CopyFromInput"], ["CopyFromInput", "InsertSegments"])
+        plain = (len(seqs) == 1 and names in plain_shapes and
+                 next(k for k in kids if k.tag == "CopyFromInput").get("index")
+                 == seqs[0].get("id"))
+        if not plain:
+            if len(seqs) == 1 and names == ["InsertSegments", "CopyFromInput", "InsertSegments"]:
+                self.refuse(out, "a circumfix output is not yet imported")
+            return self.process_subrule(el, ident, inp, seqs, out, kids, req_mpr, m)
+        if out.get("redupMorphType") not in (None, "implicit"):
+            self.refuse(out, "redupMorphType", "redupMorphType")
         if names == ["InsertSegments", "CopyFromInput"]:
             prefix, ins = True, kids[0]
-        elif names == ["CopyFromInput", "InsertSegments"]:
-            prefix, ins = False, kids[1]
         else:
-            self.refuse(out, "output shape %s (only InsertSegments+CopyFromInput or "
-                             "CopyFromInput+InsertSegments; other outputs are affix "
-                             "processes, not yet imported)" % "+".join(names))
-        copy = next(k for k in kids if k.tag == "CopyFromInput")
-        if copy.get("index") != seqs[0].get("id"):
-            self.refuse(copy, 'index="%s" is not the MorphologicalInput\'s own '
-                              "PhoneticSequence (an affix copies its whole stem)"
-                        % copy.get("index"), "index")
+            prefix, ins = False, kids[1]
         table = ins.get("characterDefinitionTable")
         if table is not None and table != self.main_table:
             self.refuse(ins, 'characterDefinitionTable="%s" is not the stratum\'s table'
@@ -888,6 +918,195 @@ class _Parser:
             else:
                 envs.append(stem)
         return Subrule(ident, prefix, shape, req_mpr, envs)
+
+    # -- affix processes (HCLoader.LoadAffixProcessAllomorph, HCLoader.cs 1383-1489)
+    def process_subrule(self, el, ident, inp, seqs, out, kids, req_mpr, m):
+        """A subrule that is not "insert an affix form around the whole stem": a
+        multi-part input and/or a richer output. flexicon authors it as a
+        ``MoAffixProcess`` allomorph (``AllomorphOperations.CreateAffixProcess``).
+
+        HCLoader reads such an allomorph as follows: each input part (``InputOS``)
+        becomes one ``Pattern`` named by its 1-based position; a variable
+        (``IPhVariable``) is ``AnyStar`` and any other part goes through
+        ``LoadPatternNode`` (cs 1383-1407, 2362-2440). Each output action (``OutputOS``)
+        is read by its class: ``IMoInsertNC``, ``IMoCopyFromInput`` (named by the
+        content's ``IndexInOwner`` + 1), ``IMoInsertPhones`` (the first code of
+        each member, re-segmented), ``IMoModifyFromInput`` (cs 1409-1470). The
+        morph type decides the reduplication hint (cs 1472-1486). Nothing else of
+        the allomorph is read: no environment (so ``RequiredEnvironments`` cannot be
+        imported), and a process with one input part and one output action is not
+        loaded at all (``IsValidRuleForm``, cs 551-553).
+        """
+        if el.find("RequiredEnvironments") is not None:
+            self.refuse(el.find("RequiredEnvironments"),
+                        "an affix process carries no environment (HCLoader.LoadAffixProcess"
+                        "Allomorph reads none)")
+        redup = out.get("redupMorphType") or "implicit"
+        if redup not in ("implicit", "prefix", "suffix"):
+            self.refuse(out, "redupMorphType %r" % redup, "redupMorphType")
+        if not seqs:
+            self.refuse(inp, "MorphologicalInput has no PhoneticSequence")
+        ids = [q.get("id") for q in seqs]
+        if len(set(ids)) != len(ids) or None in ids:
+            self.refuse(inp, "the input parts need distinct ids (CopyFromInput names a part)")
+        parts = [self.process_part(q, m) for q in seqs]
+        actions = []
+        for k in kids:
+            if k.tag == "CopyFromInput":
+                idx = k.get("index")
+                if idx not in ids:
+                    self.refuse(k, 'index="%s" names no PhoneticSequence of this '
+                                   "subrule's input" % idx, "index")
+                actions.append(ProcAction("copy", index=ids.index(idx)))
+            elif k.tag == "InsertSegments":
+                table = k.get("characterDefinitionTable")
+                if table is not None and table != self.main_table:
+                    self.refuse(k, 'characterDefinitionTable="%s" is not the stratum\'s table'
+                                % table, "characterDefinitionTable")
+                shape = k.findtext("PhoneticShape") or ""
+                items = self.shape_items(k, shape, m)
+                if not items:
+                    self.refuse(k, "an empty inserted shape (HCLoader adds no action for it, "
+                                   "and flexicon refuses an empty InsertPhones)")
+                actions.append(ProcAction("insert", items=tuple(items)))
+            elif k.tag == "InsertSimpleContext":
+                actions.append(ProcAction("insertnc", nc=self.defined_class(k, m, "naturalClass")))
+            elif k.tag == "ModifyFromInput":
+                idx = k.get("index")
+                if idx not in ids:
+                    self.refuse(k, 'index="%s" names no PhoneticSequence of this '
+                                   "subrule's input" % idx, "index")
+                sc = k.find("SimpleContext")
+                if sc is None or len(k) != 1:
+                    self.refuse(k, "ModifyFromInput must hold one SimpleContext")
+                cid = self.defined_class(sc, m, "naturalClass")
+                if cid not in {c.id for c in m.feat_classes}:
+                    self.refuse(sc, 'natural class "%s" is not a FeatureNaturalClass (a '
+                                    "modification is a set of feature values)" % cid,
+                                "naturalClass")
+                if sc.find("AlphaVariables") is not None:
+                    self.refuse(sc, "alpha variables in a modification are not imported")
+                actions.append(ProcAction("modify", index=ids.index(idx), nc=cid))
+            else:
+                self.refuse(k, "unsupported output action")
+        if not actions:
+            self.refuse(out, "MorphologicalOutput has no action")
+        if len(parts) <= 1 and len(actions) <= 1:
+            self.refuse(el, "an affix process with one input part and one output action: "
+                            "HCLoader does not load it (IsValidRuleForm needs more than "
+                            "one part or action), so the rule would silently vanish")
+        prefix = {"prefix": True, "suffix": False}.get(redup)
+        return Subrule(ident, prefix, "", req_mpr, [], Process(parts, actions, redup))
+
+    def defined_class(self, el, m, attr):
+        ncid = el.get(attr)
+        if ncid in self.featureless:
+            self.refuse(el, 'natural class "%s" declares no features (it is not authored; '
+                            'HCLoader builds its own "Any" class)' % ncid, attr)
+        if ncid not in {c.id for c in m.seg_classes} | {c.id for c in m.feat_classes}:
+            self.refuse(el, 'natural class "%s" is not declared' % ncid, attr)
+        return ncid
+
+    def process_part(self, seq, m):
+        """One input PhoneticSequence as an affix-process part: any material, one
+        context, a sequence of contexts or one iterated context."""
+        kids = list(seq)
+        if not kids:
+            self.refuse(seq, "an empty input part")
+
+        def one(c):
+            if c.tag == "Segment":
+                sid = c.get("segment")
+                if sid not in {p.id for p in m.phonemes}:
+                    self.refuse(c, 'segment "%s" does not name a SegmentDefinition' % sid,
+                                "segment")
+                return Ctx("seg", seg=sid)
+            if c.tag == "BoundaryMarker":
+                b = dict(m.boundaries).get(c.get("boundary"))
+                if b != "+":
+                    self.refuse(c, "only the morpheme boundary is an input context (HCLoader "
+                                   "cannot load a word boundary there, cs 2397-2409)",
+                                "boundary")
+                return Ctx("bdry", bdry="+")
+            if c.tag == "SimpleContext":
+                self.defined_class(c, m, "naturalClass")
+                if c.find("AlphaVariables") is not None:
+                    self.refuse(c, "alpha variables in an affix process input are not "
+                                   "authored")
+                return Ctx("nc", nc=c.get("naturalClass"))
+            self.refuse(c, "unsupported input context (an input part holds segments, "
+                           "classes and the morpheme boundary)")
+
+        if len(kids) == 1 and kids[0].tag == "OptionalSegmentSequence":
+            oss = kids[0]
+            inner = list(oss)
+            lo, hi = oss.get("min"), oss.get("max")
+            if len(inner) == 1 and inner[0].tag == "SimpleContext" and \
+                    inner[0].get("naturalClass") in self.featureless:
+                if (lo, hi) == ("0", "-1"):
+                    return ProcPart("any")
+                self.refuse(oss, 'min="%s" max="%s" of any material: only any-number '
+                                 "(min 0, max -1, an IPhVariable) can be authored" % (lo, hi))
+            if len(inner) != 1:
+                self.refuse(oss, "an iterated group of several contexts (an iteration holds "
+                                 "one context)")
+            try:
+                lo_i, hi_i = int(lo), int(hi)
+            except (TypeError, ValueError):
+                self.refuse(oss, "min and max must be integers")
+            return ProcPart("iter", (one(inner[0]),), lo_i, hi_i)
+        ctxs = tuple(one(c) for c in kids)
+        return ProcPart("ctx", ctxs) if len(ctxs) == 1 else ProcPart("seq", ctxs)
+
+    def shape_items(self, el, shape, m):
+        """An inserted PhoneticShape as ``("seg", id)`` / ``("bdry", "+")`` items.
+
+        HCLoader re-reads an ``IMoInsertPhones`` by concatenating the first code of
+        each member and segmenting it again (cs 1432-1450). The shape is therefore
+        refused unless it has exactly ONE segmentation and the first codes of its
+        items re-segment to the same items."""
+        reps = {}                         # text -> item
+        for ph in m.phonemes:
+            for r in ph.representations:
+                if r in reps and reps[r] != ("seg", ph.id):
+                    self.refuse(el, 'representation "%s" belongs to two segments' % r)
+                reps[r] = ("seg", ph.id)
+        if "+" in reps:
+            self.refuse(el, 'a segment is written "+", which is the morpheme boundary')
+        reps["+"] = ("bdry", "+")
+        first = {("seg", ph.id): ph.representations[0] for ph in m.phonemes}
+        first[("bdry", "+")] = "+"
+
+        def segmentations(text, limit=2):
+            """Up to ``limit`` segmentations of ``text`` (lists of items)."""
+            found = []
+
+            def go(pos, acc):
+                if len(found) >= limit:
+                    return
+                if pos == len(text):
+                    found.append(list(acc))
+                    return
+                for r in sorted((r for r in reps if text.startswith(r, pos)),
+                                key=len, reverse=True):
+                    acc.append(reps[r])
+                    go(pos + len(r), acc)
+                    acc.pop()
+            go(0, [])
+            return found
+
+        found = segmentations(shape)
+        if not found:
+            self.refuse(el, 'inserted shape "%s" is not made of declared segments and the '
+                            "morpheme boundary" % shape)
+        if len(found) > 1:
+            self.refuse(el, 'inserted shape "%s" can be segmented in more than one way' % shape)
+        items = found[0]
+        again = segmentations("".join(first[i] for i in items))
+        if again != [items]:
+            self.refuse(el, 'inserted shape "%s": the first representation of its segments '
+                            "does not read back as the same segments" % shape)
+        return items
 
     def stem_pattern(self, seq, prefix, m):
         kids = list(seq)
@@ -1000,7 +1219,11 @@ class _Parser:
                         self.refuse(se, 'references unknown MorphologicalRule "%s"' % rid,
                                     "morphologicalRules")
                     self.referenced.add(rid)
-                dirs = {m.morph_rules[r].subrules[0].prefix for r in rids}
+                dirs = {m.morph_rules[r].direction for r in rids}
+                if None in dirs:
+                    self.refuse(se, "a slot holds an affix process whose direction the "
+                                    "grammar does not give (redupMorphType is implicit): "
+                                    "FieldWorks places a slot's rules before or after the stem")
                 if len(dirs) > 1:
                     self.refuse(se, "mixes prefix and suffix rules")
                 slots.append(Slot(sname, se.get("optional") == "true", dirs.pop(), rids))

@@ -79,8 +79,12 @@ def _env_text(env, nc_abbrev, seg_rep):
 class _Importer:
     def __init__(self, project, model):
         # Lazy, like _runtime(): importing this module must not load the .NET runtime.
-        from flexicon import Boundary, NC, Seg
+        from flexicon import (AnyPart, Boundary, CopyInput, InsertNC, InsertPhones,
+                              IterationPart, ModifyInput, NC, Seg)
         self.Boundary, self.NC, self.Seg = Boundary, NC, Seg
+        self.AnyPart, self.IterationPart = AnyPart, IterationPart
+        self.CopyInput, self.InsertPhones = CopyInput, InsertPhones
+        self.InsertNC, self.ModifyInput = InsertNC, ModifyInput
         self.p = project
         self.m = model
         self.guids = {}
@@ -244,16 +248,59 @@ class _Importer:
         self.p.Senses.SetGloss(sense, gloss)
         return sense
 
+    def process_spec(self, proc):
+        """The ``CreateAffixProcess`` input and output specs of a parsed process."""
+        def element(c):
+            if c.kind == "seg":
+                return self.Seg(self.seg[c.seg])
+            if c.kind == "bdry":
+                return self.Boundary("+")
+            return self.NC(self.nc[c.nc])
+
+        parts = []
+        for part in proc.inputs:
+            if part.kind == "any":
+                parts.append(self.AnyPart())
+            elif part.kind == "ctx":
+                parts.append(element(part.items[0]))
+            elif part.kind == "seq":
+                parts.append([element(c) for c in part.items])
+            else:
+                parts.append(self.IterationPart(element(part.items[0]), part.min, part.max))
+        actions = []
+        for a in proc.outputs:
+            if a.kind == "copy":
+                actions.append(self.CopyInput(a.index))
+            elif a.kind == "insert":
+                actions.append(self.InsertPhones(
+                    [self.Boundary("+") if k == "bdry" else self.seg[v] for k, v in a.items]))
+            elif a.kind == "insertnc":
+                actions.append(self.InsertNC(self.nc[a.nc]))
+            else:
+                actions.append(self.ModifyInput(a.index, self.nc[a.nc]))
+        return parts, actions
+
     def build_affix_rules(self):
         for rule in self.m.morph_rules.values():
-            prefix = rule.subrules[0].prefix
-            gloss = rule.gloss or rule.morpheme_id or rule.id
             subs = rule.subrules
-            forms = [affix_form(s.shape, prefix) for s in subs]
+            gloss = rule.gloss or rule.morpheme_id or rule.id
+            direction = rule.direction if rule.is_process else subs[0].prefix
+            kind = "infix" if direction is None else ("prefix" if direction else "suffix")
             # HCLoader emits alternate forms before the lexeme form, so the LAST
             # subrule is the lexeme form and the earlier ones alternates in order.
-            kind = "prefix" if prefix else "suffix"
-            entry = self.p.LexEntry.Create(forms[-1], kind)
+            last = subs[-1]
+            if not rule.is_process:
+                forms = [affix_form(s.shape, direction) for s in subs]
+                entry = self.p.LexEntry.Create(forms[-1], kind)
+            elif last.process is None:
+                entry = self.p.LexEntry.Create(affix_form(last.shape, last.prefix), kind)
+            else:
+                # An affix process cannot be the lexeme form of a new entry, and a leftover
+                # placeholder form would load as one more subrule: clear the placeholder
+                # (no alternates yet, so the lexeme form is simply emptied); the process
+                # created next becomes the lexeme form (CreateAffixProcess).
+                entry = self.p.LexEntry.Create(rule.name or rule.id, kind)
+                self.p.Allomorphs.Delete(entry.LexemeFormOA)
             sense = self.sense_of(entry, gloss)
             pos = self.pos.get(rule.required_pos)
             if rule.derivational:
@@ -264,6 +311,24 @@ class _Importer:
             for mid in subs[0].required_mpr:
                 self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "from")
             self.msa[rule.id] = msa
+            if rule.is_process:
+                if last.process is not None:
+                    self.allo[last.id] = self.add_process_form(entry, last)
+                    # HCLoader names the rule by the entry's headword (the lexeme form's
+                    # text); a process has none of its own, so give it the rule's name.
+                    self.p.Allomorphs.SetForm(entry.LexemeFormOA, rule.name or rule.id)
+                else:
+                    self.attach_envs(entry.LexemeFormOA, last.environments)
+                    self.allo[last.id] = entry.LexemeFormOA
+                    self.note(last.id, entry.LexemeFormOA, "MoAffixAllomorph")
+                for s in subs[:-1]:
+                    self.allo[s.id] = self.add_process_form(entry, s)
+                if entry.LexemeFormOA is None or \
+                        entry.LexemeFormOA.Guid != self.allo[last.id].Guid:
+                    raise RuntimeError("rule %s: the last subrule is not the lexeme form"
+                                       % rule.id)
+                self.note(rule.id, entry, "LexEntry")
+                continue
             lexeme = entry.LexemeFormOA
             for i, s in enumerate(subs):
                 if i == len(subs) - 1:
@@ -275,6 +340,20 @@ class _Importer:
                 self.allo[s.id] = form
             self.note(rule.id, entry, "LexEntry")
             self.note(subs[-1].id, lexeme, "MoAffixAllomorph")
+
+    def add_process_form(self, entry, s):
+        """One subrule of a process rule as an alternate form of ``entry``."""
+        if s.process is None:                   # a plain affix subrule inside a process rule
+            form = self.p.Allomorphs.Create(
+                entry, affix_form(s.shape, s.prefix), "prefix" if s.prefix else "suffix")
+            self.attach_envs(form, s.environments)
+            self.note(s.id, form, "MoAffixAllomorph")
+            return form
+        parts, actions = self.process_spec(s.process)
+        morph = {"prefix": "prefix", "suffix": "suffix"}.get(s.process.redup, "infix")
+        form = self.p.Allomorphs.CreateAffixProcess(entry, parts, actions, morphType=morph)
+        self.note(s.id, form, "MoAffixProcess")
+        return form
 
     def build_entries(self):
         for e in self.m.entries:
