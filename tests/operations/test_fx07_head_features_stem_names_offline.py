@@ -190,6 +190,18 @@ def pos_env(monkeypatch):
         ops, "_ApplyFeatureStrucSpecMap",
         lambda struct, spec, on_unresolved, label, cvf: applied.append(
             (struct, spec, on_unresolved)))
+    class _FakeMembers:
+        def __init__(self, owner, prop):
+            self.seq = getattr(owner, prop)
+
+        def require(self, item):
+            assert item in self.seq.items
+            return item
+
+        def remove(self, item):
+            self.seq.Remove(item)
+
+    monkeypatch.setattr(ops, "_Members", lambda o, p: _FakeMembers(o, p))
     pos = SimpleNamespace(ClassName="PartOfSpeech", Hvo=1,
                           StemNamesOC=_Seq(), Owner=None,
                           DefaultInflectionClassRA=None)
