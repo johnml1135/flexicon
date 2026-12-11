@@ -528,6 +528,9 @@ class _Parser:
         one symbol and a complex one a nested structure (``IFsClosedValue`` /
         ``IFsComplexValue``, read back by ``HCLoader.LoadFeatureStruct``, cs 2549-2578)."""
         feats = {f.id: f for f in m.head_features}
+        if parent.find("FeatureValue") is None:
+            self.refuse(parent, "no FeatureValue (an empty structure assigns nothing, and "
+                                "HCLoader ignores one)")
         return self._head_fs(parent.findall("FeatureValue"), feats)
 
     def _head_fs(self, nodes, feats):
