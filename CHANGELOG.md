@@ -36,6 +36,17 @@ Targets 4.14.0.
   `DeleteSubrule` refuses to remove a rule's last sub-rule. Verified live on
   Linux; Windows live run pending.
 
+- **Head features and stem names, writable.** `MSAOperations` gains
+  `SetFeatures`, `ClearFeatures`, `SetStemFeatures`, `SetInflAffFeatures`,
+  `SetDerivFromFeatures`, `SetDerivToFeatures` and `GetDerivFromStemName` /
+  `SetDerivFromStemName`; `POSOperations` gains `CreateStemName`,
+  `SetStemNameText`, `SetStemNameAbbreviation`, `DeleteStemName`,
+  `GetStemNameRegions`, `AddStemNameRegion`, `RemoveStemNameRegion`,
+  `SetStemNameRegions`, `GetDefaultInflectionClass` and
+  `SetDefaultInflectionClass`. Feature specs use the same GUID-keyed shape as
+  `GetFeatures`, and every GUID is checked before the first write. Verified
+  live on Linux; Windows live run pending.
+
 ### Changed
 
 - **`VariantOperations.Delete` raises when the reference is not in

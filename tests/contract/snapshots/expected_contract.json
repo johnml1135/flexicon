@@ -154,6 +154,7 @@
       "IMoStemAllomorphFactory",
       "IMoStemMsa",
       "IMoStemMsaFactory",
+      "IMoStemNameFactory",
       "IMoStratum",
       "IMoStratumFactory",
       "IMoUnclassifiedAffixMsa",
@@ -688,6 +689,7 @@
     "IMoMorphDataFactory",
     "IMoStemAllomorphFactory",
     "IMoStemMsaFactory",
+    "IMoStemNameFactory",
     "IMoStratumFactory",
     "IMoUnclassifiedAffixMsaFactory",
     "IPartOfSpeechFactory",
@@ -1530,9 +1532,12 @@
     "code/Grammar/POSOperations.py": {
       "imports": {
         "SIL.LCModel": [
+          "IFsClosedValueFactory",
+          "IFsFeatStrucFactory",
           "ILexEntryRepository",
           "IMoInflAffixSlot",
           "IMoInflAffixSlotFactory",
+          "IMoStemNameFactory",
           "IPartOfSpeech",
           "IPartOfSpeechFactory"
         ],
@@ -3339,9 +3344,9 @@
   },
   "summary": {
     "total_files_with_lcm_deps": 87,
-    "total_unique_imports": 281,
+    "total_unique_imports": 282,
     "total_modules": 14,
-    "total_factories": 92,
+    "total_factories": 93,
     "total_repositories": 18,
     "total_interfaces": 111,
     "total_classes": 60,
