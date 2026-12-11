@@ -1,0 +1,43 @@
+name: Linux Runtime Smoke
+
+# Runs flexicon on Linux against the net8 SIL.LCModel (pythonnet on CoreCLR):
+# builds FLEXICON_LCM_DIR with scripts/linux/publish-lcm.sh, runs the live
+# smoke test (blank project -> edit through Operations -> save -> reopen) and
+# the offline suite. No FieldWorks install is needed. See docs/LINUX.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  linux-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "pythonnet>=3.0.3,<3.2" pytest pytest-mock
+
+      - name: Build the LCM directory (net8 LCModel, SIL ICU 70)
+        run: |
+          scripts/linux/publish-lcm.sh "$RUNNER_TEMP/flexicon-lcm" --icu-download
+          echo "FLEXICON_LCM_DIR=$RUNNER_TEMP/flexicon-lcm" >> "$GITHUB_ENV"
+
+      - name: Live smoke test
+        run: python -m pytest tests/test_linux_smoke.py -m requires_live_project -q
+
+      - name: Offline suite
+        run: python -m pytest -m "not requires_live_project" -q

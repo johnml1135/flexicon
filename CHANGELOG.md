@@ -13,6 +13,19 @@ Future breaking changes go under `[Unreleased]` until the next version cut.
 
 Targets 4.14.0.
 
+### Added
+
+- **Linux support.** flexicon now runs on Linux without a FieldWorks install:
+  pythonnet on CoreCLR with the net8 build of SIL.LCModel, selected by
+  `sys.platform`. Build the runtime directory with
+  `scripts/linux/publish-lcm.sh` and set `FLEXICON_LCM_DIR`; setup and the
+  features that stay Windows-only (`OpenProjectInFW`, `BuildGotoURL`, the
+  `Parser` operations) are in `docs/LINUX.md`. The Windows initialisation
+  path is unchanged. Missing pieces raise `FLExLinuxRuntimeError` naming the
+  piece and the fix. Verified on Linux by `tests/test_linux_smoke.py` (blank
+  project, edit through Operations, save, reopen, read back); not run on
+  Windows by this change.
+
 ### Changed
 
 - **`VariantOperations.Delete` raises when the reference is not in
