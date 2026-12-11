@@ -8,7 +8,7 @@
 #   Platform: Python.NET (CoreCLR)
 #             SIL.LCModel 11 (net8)
 #
-#   Copyright 2025
+#   Copyright 2026
 #
 
 """
