@@ -288,6 +288,15 @@ from .code.Shared.rule_patterns import (
     Boundary,
 )
 
+from .code.Shared.affix_process_spec import (
+    AnyPart,
+    IterationPart,
+    CopyInput,
+    InsertPhones,
+    InsertNC,
+    ModifyInput,
+)
+
 from .code.TextsWords.DiscourseOperations import (
     DiscourseOperations,
 )
@@ -532,6 +541,12 @@ __all__ = [
     "ReversalIndexEntryOperations",
     "ReversalIndexOperations",
     "Seg",
+    "AnyPart",
+    "IterationPart",
+    "CopyInput",
+    "InsertPhones",
+    "InsertNC",
+    "ModifyInput",
     "SegmentOperations",
     "SemanticDomainOperations",
     "SpellingStatusStates",

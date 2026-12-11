@@ -65,6 +65,20 @@ Targets 4.14.0.
   `GetFeatures`, and every GUID is checked before the first write. Verified
   live on Linux; Windows live run pending.
 
+- **Affix processes with several input parts.** `AllomorphOperations` gains
+  `CreateAffixProcess`, `GetAffixProcess`, `SetAffixProcess`,
+  `MoveAffixProcessPart`, `RemoveAffixProcessPart` and `MoveAlternate` for
+  `MoAffixProcess` allomorphs (reduplication, infixation, truncation). The
+  input is a list of parts (`Seg`/`NC`/`Boundary`, a list for a sequence,
+  `AnyPart`, `IterationPart`); the output is a list of `CopyInput`, `InsertPhones`,
+  `InsertNC` and `ModifyInput` actions, the four kinds HermitCrab's loader
+  reads. Everything is validated before the first write (missing input part,
+  empty insert, word boundary, alpha-variable constraint, non-feature class
+  for `ModifyInput`, stem morph type). `Delete` now also removes the sequence
+  and iteration members an affix process parked in `ContextsOS`. `Duplicate`
+  still refuses a `MoAffixProcess`. Verified live on Linux; Windows live run
+  pending.
+
 ### Changed
 
 - **`VariantOperations.Delete` raises when the reference is not in

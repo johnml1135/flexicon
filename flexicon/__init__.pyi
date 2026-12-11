@@ -181,6 +181,14 @@ from .code.Shared.string_utils import (
     FLEX_NULL_MARKER,
 )
 
+from .code.Shared.affix_process_spec import (
+    AnyPart,
+    IterationPart,
+    CopyInput,
+    InsertPhones,
+    InsertNC,
+    ModifyInput,
+)
 from .code.Shared.rule_patterns import (
     Seg,
     NC,
@@ -402,6 +410,12 @@ __all__ = [
     "ReversalIndexEntryOperations",
     "ReversalIndexOperations",
     "Seg",
+    "AnyPart",
+    "IterationPart",
+    "CopyInput",
+    "InsertPhones",
+    "InsertNC",
+    "ModifyInput",
     "SegmentOperations",
     "SemanticDomainOperations",
     "SpellingStatusStates",

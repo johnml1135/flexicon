@@ -63,3 +63,45 @@ def test_delete_lexeme_form_with_alternates_promotes_first(live_runtime):
         assert ops.GetForm(entry.LexemeFormOA) == "walked"
     finally:
         project.CloseProject()
+
+
+@pytest.mark.live_phase("Allomorph", "delete")
+def test_delete_process_lexeme_form_with_alternates_removes_pool_members(live_runtime):
+    """Deleting a MoAffixProcess lexeme form that has an alternate promotes the
+    alternate, removes the process and the contexts it parked in ContextsOS,
+    and leaves the other entry's pool members alone."""
+    from flexicon import FLExProject, Seg, AnyPart, CopyInput
+
+    project = FLExProject.CreateProject("DelLexProcLive", live_runtime)
+    try:
+        project.Phonemes.EnsurePhonemeSet()
+        project.Phonemes.EnsureBoundaryMarkers()
+        t = project.Phonemes.Create("t")
+        a = project.Phonemes.Create("a")
+        ops = project.Allomorphs
+        pool = project.lp.PhonologicalDataOA.ContextsOS
+
+        entry = project.LexEntry.Create("redup", "prefix")
+        # alternate 1: a process with two parked sequence members
+        proc = ops.CreateAffixProcess(
+            entry, [[Seg(t), Seg(a)]], [CopyInput(0)], morphType="prefix")
+        other = project.LexEntry.Create("other", "prefix")
+        other_proc = ops.CreateAffixProcess(
+            other, [[Seg(t), Seg(a)]], [CopyInput(0)], morphType="prefix")
+        assert pool.Count == 4
+
+        lexeme_hvo = int(entry.LexemeFormOA.Hvo)
+        proc_hvo = int(proc.Hvo)
+        # promote the process to be the lexeme form, with a plain alternate
+        ops.Delete(entry.LexemeFormOA)
+        assert int(entry.LexemeFormOA.Hvo) == proc_hvo
+        plain = ops.Create(entry, "re", morphType="prefix")
+        assert entry.AlternateFormsOS.Count == 1
+
+        ops.Delete(entry.LexemeFormOA)      # the process, with an alternate
+        assert int(entry.LexemeFormOA.Hvo) == int(plain.Hvo)
+        assert entry.AlternateFormsOS.Count == 0
+        assert pool.Count == 2              # only the other entry's members
+        assert other_proc.InputOS.Count == 1
+    finally:
+        project.CloseProject()

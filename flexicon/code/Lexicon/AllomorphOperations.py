@@ -54,6 +54,18 @@ from SIL.LCModel import (
     IMoAffixForm,  # kept for liblcm contract scan
     IMoStemAllomorphFactory,
     IMoAffixAllomorphFactory,
+    IMoAffixProcessFactory,
+    IMoCopyFromInputFactory,
+    IMoInsertPhonesFactory,
+    IMoInsertNCFactory,
+    IMoModifyFromInputFactory,
+    IPhVariableFactory,
+    IPhIterationContextFactory,
+    IPhSequenceContextFactory,
+    IPhSimpleContextSegFactory,
+    IPhSimpleContextNCFactory,
+    IPhSimpleContextBdryFactory,
+    LangProjectTags,
     ILexEntry,  # kept for liblcm contract scan
     ILexEntryRepository,
     IPartOfSpeech,  # kept for liblcm contract scan
@@ -80,6 +92,11 @@ from ..Shared.morph_type_utils import find_morph_type, is_stem_morph_type, morph
 from ..Shared.feature_struc_utils import c4_to_feat_struc_spec, feat_struc_spec_to_c4
 from ..lcm_casting import get_pos_from_msa
 from ..Shared.object_resolution import concrete
+
+from ..Shared.rule_patterns import Seg, NC, Boundary
+from ..Shared.affix_process_spec import (
+    AnyPart, IterationPart, CopyInput, InsertPhones, InsertNC, ModifyInput,
+)
 
 # Import wrapper classes
 from .allomorph import Allomorph
@@ -413,6 +430,13 @@ class AllomorphOperations(BaseOperations):
                     "Allomorph is not a member of AlternateFormsOS"
                 )
 
+        # An affix process parks sequence/iteration members in
+        # PhonologicalDataOA.ContextsOS; snapshot them before the process
+        # goes, then remove them with it so none leak.
+        pool_members = []
+        if allomorph.ClassName == "MoAffixProcess":
+            pool_members = self.__AffixProcessPoolMembers(concrete(allomorph))
+
         # Check if this is the lexeme form or an alternate
         with self._TransactionCM("Delete allomorph"):
             if is_lexeme:
@@ -430,6 +454,7 @@ class AllomorphOperations(BaseOperations):
                     owner.LexemeFormOA = None
             elif member_to_remove is not None:
                 members.remove(member_to_remove)
+            self.__RemovePoolMembers(pool_members)
 
     @OperationsMethod
     def Duplicate(self, item_or_hvo, insert_after=True, deep=False):
@@ -2297,6 +2322,711 @@ class AllomorphOperations(BaseOperations):
             morph_type = resolved
 
         return is_stem_morph_type(morph_type)
+
+    # ------------------------------------------------------------------
+    # Affix processes (MoAffixProcess): multi-part input, typed output
+    # ------------------------------------------------------------------
+    #
+    # HCLoader reads an affix process in LoadAffixProcessAllomorph
+    # (HCLoader.cs ~1383-1488; called from LoadAffixProcessAllomorphs
+    # ~1143). Each InputOS element becomes one named pattern part
+    # (1-based by position, 1386-1411): an IPhVariable is "any material"
+    # (1389-1394); anything else goes through LoadPatternNode (2362-2440:
+    # sequence, iteration, boundary, segment and natural-class contexts);
+    # a part that cannot be loaded makes the whole allomorph invalid
+    # (1407, logged by the caller at 1152-1154 and skipped). OutputOS is
+    # read by class (1413-1470): MoInsertNC, MoCopyFromInput,
+    # MoInsertPhones, MoModifyFromInput; a copy/modify names its input
+    # part by ContentRA.IndexInOwner (1431, 1466). MorphTypeRA prefix or
+    # suffix sets the reduplication hint (1472-1486).
+
+    _WORD_BOUNDARY_NAME = "word boundary"
+
+    @OperationsMethod
+    def CreateAffixProcess(self, entry_or_hvo, input_parts, output_parts,
+                           morphType=None):
+        """
+        Create a ``MoAffixProcess`` allomorph with a multi-part input and a
+        list of output actions (reduplication, infixation, truncation...).
+
+        Everything is validated before anything is written: an unresolvable
+        phoneme, class or boundary marker, a word-boundary context, an
+        alpha-variable constraint, a boundary marker or a phoneme in a
+        ``PhNCSegments`` class with no code text (HermitCrab would reject
+        them), an output naming an input part that does
+        not exist, an empty ``InsertPhones``, or a ``ModifyInput`` whose
+        class is not feature-based raises ``FP_ParameterError`` and leaves
+        the entry untouched.
+
+        Notes:
+            The word boundary is refused because HermitCrab cannot load it as
+            a context (HCLoader.cs 2397-2409): it fails at the top level or
+            in an iteration, and inside a sequence the member is skipped, so
+            the author's intent would be lost silently. The ``ModifyInput``
+            refusal of a non-feature class is a semantic choice of this API
+            (a modification is a set of feature values); HCLoader itself
+            would accept any natural class there (1458-1465).
+
+        Args:
+            entry_or_hvo: The ILexEntry (or HVO) that will own the process.
+            input_parts (list): Input parts; see
+                ``flexicon.code.Shared.affix_process_spec``: ``Seg`` / ``NC``
+                / ``Boundary`` (one context), a list of those (a sequence),
+                ``AnyPart()``, or ``IterationPart(element, minimum, maximum)``.
+            output_parts (list): Output actions: ``CopyInput(i)``,
+                ``InsertPhones([...])``, ``InsertNC(nc)``,
+                ``ModifyInput(i, feature_nc)``; ``i`` counts input parts
+                from 0.
+            morphType: An affix IMoMorphType or its name (``"prefix"``,
+                ``"infix"``...), or None to inherit the entry's lexeme-form
+                type. HermitCrab reads prefix/suffix as the reduplication
+                hint (HCLoader.cs 1472-1486). A stem type is refused.
+
+        Returns:
+            IMoAffixProcess: the new allomorph (the lexeme form when the
+            entry has none, else appended to the alternate forms).
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write enabled.
+            FP_ParameterError: On any invalid part (nothing is written).
+
+        Example:
+            >>> from flexicon import AnyPart, CopyInput, InsertPhones
+            >>> a = project.Phonemes.Find("a")
+            >>> ap = project.Allomorphs.CreateAffixProcess(
+            ...     entry, [AnyPart()],
+            ...     [CopyInput(0), InsertPhones([a]), CopyInput(0)],
+            ...     morphType="prefix")
+
+        Notes:
+            - Sequence and iteration members are owned by
+              ``PhonologicalDataOA.ContextsOS`` (as for phonological rule
+              contexts); Delete / SetAffixProcess / RemoveAffixProcessPart
+              remove them with their process.
+            - LCM gives a new MoAffixProcess a default input (one variable)
+              and output (a copy of it); both are replaced by the arguments.
+            - Not read by HCLoader and not written here: the entry's MSA,
+              environments, inflection classes (see the other Allomorphs
+              and MSA methods).
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(entry_or_hvo, "entry_or_hvo")
+        entry = self._Resolve(entry_or_hvo, "LexEntry")
+        morph_type = self.__AffixProcessMorphType(entry, morphType)
+        plan = self.__PlanAffixProcess(input_parts, output_parts)
+        services = self.__AffixProcessServices()
+
+        with self._TransactionCM("Create affix process"):
+            process = services["process"].Create()
+            # Ownership first: properties are written only once owned.
+            if not entry.LexemeFormOA:
+                entry.LexemeFormOA = process
+            else:
+                entry.AlternateFormsOS.Add(process)
+            process.MorphTypeRA = morph_type
+            self.__BuildAffixProcess(process, plan, services)
+            return process
+
+    @OperationsMethod
+    def GetAffixProcess(self, allomorph_or_hvo):
+        """
+        Read an affix process back as spec objects.
+
+        Returns:
+            dict: ``{"input": [...], "output": [...]}`` using the same spec
+            types as ``CreateAffixProcess`` (``Seg``/``NC``/``Boundary``,
+            lists for sequences, ``AnyPart``, ``IterationPart``; ``CopyInput``,
+            ``InsertPhones``, ``InsertNC``, ``ModifyInput``). A part whose
+            context is unset reads back with ``None`` in it, as HCLoader
+            would skip or reject it.
+
+        Raises:
+            FP_ParameterError: If the allomorph is not a MoAffixProcess.
+        """
+        process = self.__RequireAffixProcess(allomorph_or_hvo, "GetAffixProcess")
+        inputs = list(process.InputOS)
+        input_hvos = [int(p.Hvo) for p in inputs]
+        return {
+            "input": [self.__ReadInputPart(p) for p in inputs],
+            "output": [self.__ReadOutputPart(m, input_hvos)
+                       for m in process.OutputOS],
+        }
+
+    @OperationsMethod
+    def SetAffixProcess(self, allomorph_or_hvo, input_parts=None,
+                        output_parts=None):
+        """
+        Replace an affix process's input and/or output.
+
+        ``None`` leaves that side unchanged. Replacing only the input
+        rebuilds the existing output actions against the new input parts
+        (same actions, same order; CopyInput/ModifyInput point at the new
+        parts by index). Output actions are validated against the input that
+        will exist afterwards, so replacing only the input is refused if a
+        kept action names a part that would be gone. All validation and
+        reading of kept outputs precede the first write; the write is
+        all-or-nothing.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write enabled.
+            FP_ParameterError: On any invalid part or a non-MoAffixProcess.
+        """
+        self._EnsureWriteEnabled()
+        process = self.__RequireAffixProcess(allomorph_or_hvo, "SetAffixProcess")
+        if input_parts is None and output_parts is None:
+            return process
+        services = self.__AffixProcessServices()
+
+        if input_parts is None:
+            input_hvos = [int(p.Hvo) for p in process.InputOS]
+            plan_in = None
+            n_input = len(input_hvos)
+        else:
+            plan_in = self.__PlanInputParts(input_parts)
+            n_input = len(plan_in)
+        if output_parts is None:
+            kept = [self.__ReadOutputPart(m, [int(p.Hvo) for p in process.InputOS])
+                    for m in process.OutputOS]
+            self.__CheckKeptOutputs(kept, n_input)
+            # Keep the outputs: re-plan the read-back specs against the new
+            # input (before any write), rebuild them after the replacement.
+            plan_out = self.__PlanOutputParts(kept, n_input) \
+                if plan_in is not None else None
+        else:
+            plan_out = self.__PlanOutputParts(output_parts, n_input)
+
+        with self._TransactionCM("Set affix process"):
+            if plan_in is not None:
+                # Outputs hold references into the input: clear them first
+                # (they are rebuilt below from the new or the kept specs).
+                pool_members = self.__AffixProcessPoolMembers(process)
+                self.__ClearOwningSequence(process.OutputOS)
+                self.__ClearOwningSequence(process.InputOS)
+                self.__RemovePoolMembers(pool_members)
+                self.__BuildInputParts(process, plan_in, services)
+            if plan_out is not None:
+                self.__ClearOwningSequence(process.OutputOS)
+                self.__BuildOutputParts(process, plan_out, services)
+        return process
+
+    @OperationsMethod
+    def MoveAffixProcessPart(self, allomorph_or_hvo, side, from_index, to_index):
+        """
+        Reorder one input or output part of an affix process.
+
+        Args:
+            allomorph_or_hvo: The MoAffixProcess.
+            side (str): ``"input"`` or ``"output"``.
+            from_index (int): Current position (0-based).
+            to_index (int): New position.
+
+        Notes:
+            Output actions refer to input parts by object, so moving an input
+            part keeps every CopyInput/ModifyInput pointing at the same
+            part; HermitCrab numbers parts by position (HCLoader.cs 1431),
+            which follows the move.
+
+        Raises:
+            FP_ParameterError: Bad side, or an index out of range.
+        """
+        self._EnsureWriteEnabled()
+        process = self.__RequireAffixProcess(allomorph_or_hvo, "MoveAffixProcessPart")
+        seq = self.__SideSequence(process, side)
+        self.__CheckPartIndex(seq, from_index, side, "from_index")
+        self.__CheckPartIndex(seq, to_index, side, "to_index")
+        if from_index == to_index:
+            return
+        with self._TransactionCM(f"Move affix process {side} part"):
+            self._Members(process, "InputOS" if side == "input" else "OutputOS") \
+                .move_to(seq[from_index], to_index)
+
+    @OperationsMethod
+    def RemoveAffixProcessPart(self, allomorph_or_hvo, side, index):
+        """
+        Delete one input or output part of an affix process.
+
+        Removing an input part that an output action still names is refused
+        (remove or change the action first); the allomorph is never left
+        pointing at a part that is gone.
+
+        Raises:
+            FP_ParameterError: Bad side/index, or the input part is in use.
+        """
+        self._EnsureWriteEnabled()
+        process = self.__RequireAffixProcess(allomorph_or_hvo, "RemoveAffixProcessPart")
+        seq = self.__SideSequence(process, side)
+        self.__CheckPartIndex(seq, index, side, "index")
+        part = seq[index]
+        pool_members = []
+        if side == "input":
+            part_hvo = int(part.Hvo)
+            for mapping in process.OutputOS:
+                target = self.__MappingInputTarget(mapping)
+                if target is not None and int(target.Hvo) == part_hvo:
+                    raise FP_ParameterError(
+                        f"Input part {index} is used by an output action "
+                        f"({mapping.ClassName}); remove or change that action first."
+                    )
+            pool_members = self.__AffixProcessPoolMembers(process, only=part)
+        with self._TransactionCM(f"Remove affix process {side} part"):
+            self._Members(process, "InputOS" if side == "input" else "OutputOS") \
+                .remove(part)
+            self.__RemovePoolMembers(pool_members)
+
+    @OperationsMethod
+    def MoveAlternate(self, allomorph_or_hvo, new_index):
+        """
+        Move an alternate-form allomorph (e.g. an affix process) to
+        ``new_index`` in its entry's ``AlternateFormsOS``.
+
+        Raises:
+            FP_ParameterError: If the allomorph is the lexeme form or not
+                an alternate form, or ``new_index`` is out of range.
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(allomorph_or_hvo, "allomorph_or_hvo")
+        allomorph = self._Resolve(allomorph_or_hvo, "MoForm")
+        owner = self._GetTypedOwner(allomorph)
+        if owner is None or getattr(owner, "AlternateFormsOS", None) is None:
+            raise FP_ParameterError("Allomorph has no owning entry")
+        members = self._Members(owner, "AlternateFormsOS")
+        members.require(allomorph)
+        count = owner.AlternateFormsOS.Count
+        if not isinstance(new_index, int) or not 0 <= new_index < count:
+            raise FP_ParameterError(
+                f"new_index {new_index!r} is out of range for AlternateFormsOS "
+                f"of length {count}")
+        with self._TransactionCM("Move alternate allomorph"):
+            members.move_to(allomorph, new_index)
+
+    # -- affix process: validation (no writes) ---------------------------
+
+    def __AffixProcessMorphType(self, entry, morph_type):
+        if isinstance(morph_type, str):
+            resolved = find_morph_type(self.project, morph_type)
+            if resolved is None:
+                raise FP_ParameterError(morph_type_not_found_error(morph_type))
+            morph_type = resolved
+        if morph_type is None:
+            lexeme = entry.LexemeFormOA
+            if not lexeme or not lexeme.MorphTypeRA:
+                raise FP_ParameterError(
+                    "Cannot inherit morph type: entry has no LexemeFormOA with "
+                    "MorphTypeRA. Provide morphType (an affix type such as "
+                    "'prefix', 'suffix' or 'infix').")
+            morph_type = lexeme.MorphTypeRA
+        if is_stem_morph_type(morph_type):
+            raise FP_ParameterError(
+                "An affix process needs an affix morph type (prefix, suffix, "
+                "infix, circumfix...); got a stem type.")
+        return morph_type
+
+    def __AffixProcessServices(self):
+        locator = self.project.project.ServiceLocator
+        wanted = {
+            "process": IMoAffixProcessFactory,
+            "copy": IMoCopyFromInputFactory,
+            "phones": IMoInsertPhonesFactory,
+            "nc": IMoInsertNCFactory,
+            "modify": IMoModifyFromInputFactory,
+            "variable": IPhVariableFactory,
+            "iteration": IPhIterationContextFactory,
+            "sequence": IPhSequenceContextFactory,
+            "seg": IPhSimpleContextSegFactory,
+            "ncctx": IPhSimpleContextNCFactory,
+            "bdry": IPhSimpleContextBdryFactory,
+        }
+        services = {}
+        for key, iface in wanted.items():
+            service = locator.GetService(iface)
+            if service is None:
+                raise FP_ParameterError(f"{iface.__name__} service is unavailable.")
+            services[key] = service
+        return services
+
+    def __PlanAffixProcess(self, input_parts, output_parts):
+        plan_in = self.__PlanInputParts(input_parts)
+        plan_out = self.__PlanOutputParts(output_parts, len(plan_in))
+        return plan_in, plan_out
+
+    def __PlanInputParts(self, input_parts):
+        if input_parts is None or isinstance(input_parts, (str, bytes)):
+            raise FP_ParameterError("input_parts must be a list of parts.")
+        parts = list(input_parts)
+        if not parts:
+            raise FP_ParameterError(
+                "input_parts is empty: an affix process needs at least one "
+                "input part (use [AnyPart()] for a null input).")
+        plan = []
+        for i, part in enumerate(parts):
+            slot = f"input_parts[{i}]"
+            if isinstance(part, AnyPart):
+                plan.append(("var",))
+            elif isinstance(part, IterationPart):
+                if not isinstance(part.minimum, int) or not isinstance(part.maximum, int) \
+                        or part.minimum < 0 or part.maximum < -1 \
+                        or (part.maximum != -1 and part.maximum < part.minimum):
+                    raise FP_ParameterError(
+                        f"{slot}: IterationPart minimum must be >= 0 and maximum -1 or "
+                        f">= minimum (got {part.minimum!r}, {part.maximum!r}).")
+                plan.append(("iter", part.minimum, part.maximum,
+                             self.__PlanContext(part.element, slot + ".element")))
+            elif isinstance(part, (list, tuple)):
+                if not part:
+                    raise FP_ParameterError(f"{slot}: a sequence cannot be empty.")
+                members = [self.__PlanContext(e, f"{slot}[{j}]")
+                           for j, e in enumerate(part)]
+                plan.append(("ctx", members[0]) if len(members) == 1
+                            else ("seq", members))
+            else:
+                plan.append(("ctx", self.__PlanContext(part, slot)))
+        if any(p[0] in ("seq", "iter") for p in plan) \
+                and self.project.lp.PhonologicalDataOA is None:
+            raise FP_ParameterError(
+                "Project has no phonological data; cannot own sequence or "
+                "iteration members.")
+        return plan
+
+    def __PlanContext(self, elem, slot):
+        """Resolve one Seg/NC/Boundary to ``(kind, object)``."""
+        if isinstance(elem, Seg):
+            if isinstance(elem.phoneme, (list, tuple)):
+                raise FP_ParameterError(f"{slot}: Seg.phoneme must be a single phoneme.")
+            phoneme = self._Resolve(elem.phoneme, "PhPhoneme")
+            self.__RequireClass(phoneme, ("PhPhoneme",), slot)
+            self.__RequireCodeText(phoneme, slot)
+            return ("seg", phoneme)
+        if isinstance(elem, NC):
+            if elem.plus or elem.minus:
+                raise FP_ParameterError(
+                    f"{slot}: alpha-variable constraints (plus/minus) are not "
+                    "supported in an affix process input: HCLoader loads these "
+                    "contexts without a variable table (HCLoader.cs 1399, "
+                    "2794-2822) and would fail.")
+            nc = self._Resolve(elem.natural_class, "PhNaturalClass")
+            self.__RequireClass(nc, ("PhNCSegments", "PhNCFeatures"), slot)
+            if nc.ClassName == "PhNCSegments":
+                # HCLoader rejects the class if a member has no code text
+                # (TryLoadNaturalClass, HCLoader.cs 2845-2855).
+                for k, seg in enumerate(concrete(nc).SegmentsRC):
+                    self.__RequireCodeText(seg, f"{slot} (segment {k})")
+            return ("nc", nc)
+        if isinstance(elem, Boundary):
+            marker = self.__FindAffixBoundary(elem.marker, slot)
+            # No code text: absent from HCLoader's character table, so the
+            # input part is unloadable (HCLoader.cs 2747-2757, 1407).
+            self.__RequireCodeText(marker, slot)
+            return ("bdry", marker)
+        raise FP_ParameterError(
+            f"{slot}: expected Seg, NC or Boundary, got {type(elem).__name__}.")
+
+    def __PlanOutputParts(self, output_parts, n_input):
+        if output_parts is None or isinstance(output_parts, (str, bytes)):
+            raise FP_ParameterError("output_parts must be a list of actions.")
+        plan = []
+        for i, act in enumerate(list(output_parts)):
+            slot = f"output_parts[{i}]"
+            if isinstance(act, CopyInput):
+                plan.append(("copy", self.__CheckInputIndex(act.index, n_input, slot)))
+            elif isinstance(act, ModifyInput):
+                idx = self.__CheckInputIndex(act.index, n_input, slot)
+                nc = self._Resolve(act.natural_class, "PhNaturalClass")
+                # A semantic choice: HCLoader would accept any natural class
+                # here (HCLoader.cs 1458-1465); a modification is a set of
+                # feature values, which only PhNCFeatures carries.
+                self.__RequireClass(
+                    nc, ("PhNCFeatures",), slot + ".natural_class",
+                    "ModifyInput needs a feature-based natural class "
+                    "(NaturalClasses.CreateFeatureBased)")
+                plan.append(("modify", idx, nc))
+            elif isinstance(act, InsertNC):
+                nc = self._Resolve(act.natural_class, "PhNaturalClass")
+                self.__RequireClass(nc, ("PhNCSegments", "PhNCFeatures"), slot)
+                plan.append(("nc", nc))
+            elif isinstance(act, InsertPhones):
+                items = list(act.items)
+                if not items:
+                    raise FP_ParameterError(f"{slot}: InsertPhones has no items.")
+                units = []
+                for j, item in enumerate(items):
+                    islot = f"{slot}.items[{j}]"
+                    if isinstance(item, Boundary):
+                        marker = self.__FindAffixBoundary(item.marker, islot)
+                        self.__RequireCodeText(marker, islot)
+                        units.append(marker)
+                    else:
+                        phoneme = self._Resolve(item, "PhPhoneme")
+                        self.__RequireClass(phoneme, ("PhPhoneme",), islot)
+                        self.__RequireCodeText(phoneme, islot)
+                        units.append(phoneme)
+                plan.append(("phones", units))
+            else:
+                raise FP_ParameterError(
+                    f"{slot}: expected CopyInput, InsertPhones, InsertNC or "
+                    f"ModifyInput, got {type(act).__name__}.")
+        return plan
+
+    def __CheckKeptOutputs(self, kept, n_input):
+        for i, act in enumerate(kept):
+            idx = getattr(act, "index", None)
+            if isinstance(act, (CopyInput, ModifyInput)) and (
+                    idx is None or not 0 <= idx < n_input):
+                raise FP_ParameterError(
+                    f"The kept output action {i} names input part {idx!r}, "
+                    f"which would not exist with {n_input} input parts; pass "
+                    "output_parts as well.")
+
+    def __CheckInputIndex(self, index, n_input, slot):
+        if isinstance(index, bool) or not isinstance(index, int) \
+                or not 0 <= index < n_input:
+            raise FP_ParameterError(
+                f"{slot}: input part index {index!r} is out of range "
+                f"(there are {n_input} input parts, numbered from 0).")
+        return index
+
+    def __RequireClass(self, obj, class_names, slot, hint=None):
+        name = getattr(obj, "ClassName", None)
+        if name not in class_names:
+            raise FP_ParameterError(
+                f"{slot}: expected {' or '.join(class_names)}, got {name!r}."
+                + (f" {hint}." if hint else ""))
+
+    @staticmethod
+    def __TsText(value):
+        text = getattr(value, "Text", value)
+        return str(text).replace("◌", "").strip() if text else ""
+
+    def __CodeText(self, unit):
+        """Text HCLoader reads for a terminal unit (HCLoader.cs 1440-1451)."""
+        codes = unit.CodesOS
+        if codes.Count == 0:
+            return ""
+        rep = codes[0].Representation
+        if unit.ClassName == "PhBdryMarker":
+            return self.__TsText(rep.BestVernacularAlternative)
+        return self.__TsText(rep.VernacularDefaultWritingSystem)
+
+    def __RequireCodeText(self, unit, slot):
+        if not self.__CodeText(unit):
+            raise FP_ParameterError(
+                f"{slot}: it has no code text in the default vernacular "
+                "writing system, so HermitCrab cannot load it "
+                "(HCLoader.cs 1440-1451).")
+
+    def __FindAffixBoundary(self, marker_name, slot):
+        phon = self.project.lp.PhonologicalDataOA
+        if phon is None or phon.PhonemeSetsOS.Count == 0:
+            raise FP_ParameterError(f"{slot}: project has no phoneme set / boundary markers.")
+        markers = list(phon.PhonemeSetsOS[0].BoundaryMarkersOC)
+        found = None
+        for m in markers:
+            names = {self.__TsText(m.Name.BestAnalysisAlternative)}
+            if m.CodesOS.Count:
+                names.add(self.__CodeText(m))
+            if marker_name in names:
+                found = m
+                break
+        if found is None:
+            raise FP_ParameterError(
+                f"{slot}: boundary marker {marker_name!r} not found in the "
+                "project's boundary markers.")
+        if found.Guid == LangProjectTags.kguidPhRuleWordBdry:
+            raise FP_ParameterError(
+                f"{slot}: the word boundary cannot be used in an affix "
+                "process: HCLoader cannot load it as a context (HCLoader.cs "
+                "2397-2409), so it fails at the top level or in an iteration, "
+                "and is silently dropped inside a sequence (a failed member "
+                "is skipped, 2377-2379), losing what was authored.")
+        return found
+
+    def __RequireAffixProcess(self, allomorph_or_hvo, method_name):
+        self._ValidateParam(allomorph_or_hvo, "allomorph_or_hvo")
+        allomorph = self._Resolve(allomorph_or_hvo, "MoForm")
+        if getattr(allomorph, "ClassName", None) != "MoAffixProcess":
+            raise FP_ParameterError(
+                f"{method_name} requires a MoAffixProcess; got "
+                f"{getattr(allomorph, 'ClassName', type(allomorph).__name__)}.")
+        return concrete(allomorph)
+
+    def __SideSequence(self, process, side):
+        if side == "input":
+            return process.InputOS
+        if side == "output":
+            return process.OutputOS
+        raise FP_ParameterError(f"side must be 'input' or 'output', got {side!r}.")
+
+    def __CheckPartIndex(self, seq, index, side, name):
+        if isinstance(index, bool) or not isinstance(index, int) \
+                or not 0 <= index < seq.Count:
+            raise FP_ParameterError(
+                f"{name} {index!r} is out of range for the {side} "
+                f"({seq.Count} parts).")
+
+    # -- affix process: writes (inside the caller's bracket) --------------
+
+    def __BuildAffixProcess(self, process, plan, services):
+        plan_in, plan_out = plan
+        # LCM seeds a new MoAffixProcess with one PhVariable input and a
+        # MoCopyFromInput of it (observed live); replace that default with
+        # exactly what was asked for.
+        self.__ClearOwningSequence(process.OutputOS)
+        self.__ClearOwningSequence(process.InputOS)
+        self.__BuildInputParts(process, plan_in, services)
+        self.__BuildOutputParts(process, plan_out, services)
+
+    def __NewContext(self, kind, obj, services, owner_add):
+        """Create a simple context, own it via ``owner_add``, then populate."""
+        with self._TransactionCM("Create affix process context"):
+            ctx = services[{"seg": "seg", "nc": "ncctx", "bdry": "bdry"}[kind]].Create()
+            owner_add(ctx)                  # ownership before population
+            ctx.FeatureStructureRA = obj
+            return ctx
+
+    def __BuildInputParts(self, process, plan_in, services):
+        with self._TransactionCM("Build affix process input"):
+            phon = self.project.lp.PhonologicalDataOA
+            for part in plan_in:
+                tag = part[0]
+                if tag == "var":
+                    process.InputOS.Add(services["variable"].Create())
+                elif tag == "ctx":
+                    kind, obj = part[1]
+                    self.__NewContext(kind, obj, services, process.InputOS.Add)
+                elif tag == "seq":
+                    seq = services["sequence"].Create()
+                    process.InputOS.Add(seq)    # MembersRS needs an owned sequence
+                    seq = concrete(seq)
+                    for kind, obj in part[1]:
+                        member = self.__NewContext(kind, obj, services, phon.ContextsOS.Add)
+                        seq.MembersRS.Add(member)
+                else:                           # iter
+                    _, minimum, maximum, (kind, obj) = part
+                    it = services["iteration"].Create()
+                    process.InputOS.Add(it)
+                    it = concrete(it)
+                    it.Minimum = minimum
+                    it.Maximum = maximum
+                    it.MemberRA = self.__NewContext(kind, obj, services, phon.ContextsOS.Add)
+
+    def __BuildOutputParts(self, process, plan_out, services):
+        with self._TransactionCM("Build affix process output"):
+            for part in plan_out:
+                tag = part[0]
+                if tag == "copy":
+                    m = services["copy"].Create()
+                    process.OutputOS.Add(m)
+                    concrete(m).ContentRA = process.InputOS[part[1]]
+                elif tag == "modify":
+                    m = services["modify"].Create()
+                    process.OutputOS.Add(m)
+                    m = concrete(m)
+                    m.ContentRA = process.InputOS[part[1]]
+                    m.ModificationRA = part[2]
+                elif tag == "nc":
+                    m = services["nc"].Create()
+                    process.OutputOS.Add(m)
+                    concrete(m).ContentRA = part[1]
+                else:                           # phones
+                    m = services["phones"].Create()
+                    process.OutputOS.Add(m)
+                    m = concrete(m)
+                    for unit in part[1]:
+                        m.ContentRS.Add(unit)
+
+    def __ClearOwningSequence(self, seq):
+        with self._TransactionCM("Clear affix process sequence"):
+            while seq.Count > 0:
+                seq.RemoveAt(seq.Count - 1)
+
+    def __AffixProcessPoolMembers(self, process, only=None):
+        """Contexts parked in ContextsOS for the process's input (snapshot)."""
+        found = []
+        parts = [only] if only is not None else list(process.InputOS)
+        for part in parts:
+            name = getattr(part, "ClassName", None)
+            if name == "PhSequenceContext":
+                found.extend(list(concrete(part).MembersRS))
+            elif name == "PhIterationContext":
+                member = concrete(part).MemberRA
+                if member is not None:
+                    found.append(member)
+        return found
+
+    def __RemovePoolMembers(self, members):
+        if not members:
+            return
+        phon = self.project.lp.PhonologicalDataOA
+        if phon is None:
+            return
+        pool = self._Members(phon, "ContextsOS")
+        with self._TransactionCM("Remove affix process pool members"):
+            for member in members:
+                if member is not None and pool.contains(member):
+                    pool.remove(member)
+
+    # -- affix process: read back -----------------------------------------
+
+    def __ReadContext(self, ctx):
+        name = getattr(ctx, "ClassName", None)
+        ctx = concrete(ctx)
+        if name == "PhSimpleContextSeg":
+            return Seg(ctx.FeatureStructureRA)
+        if name == "PhSimpleContextNC":
+            return NC(ctx.FeatureStructureRA, tuple(ctx.PlusConstrRS),
+                      tuple(ctx.MinusConstrRS))
+        if name == "PhSimpleContextBdry":
+            return Boundary(self.__BoundaryName(ctx.FeatureStructureRA))
+        return None
+
+    def __BoundaryName(self, marker):
+        if marker is None:
+            return None
+        return self.__TsText(marker.Name.BestAnalysisAlternative) \
+            or self.__CodeText(marker)
+
+    def __ReadInputPart(self, part):
+        name = getattr(part, "ClassName", None)
+        if name == "PhVariable":
+            return AnyPart()
+        if name == "PhSequenceContext":
+            return [self.__ReadContext(m) for m in concrete(part).MembersRS]
+        if name == "PhIterationContext":
+            it = concrete(part)
+            member = it.MemberRA
+            return IterationPart(self.__ReadContext(member) if member is not None else None,
+                        int(it.Minimum), int(it.Maximum))
+        return self.__ReadContext(part)
+
+    def __MappingInputTarget(self, mapping):
+        if getattr(mapping, "ClassName", None) in ("MoCopyFromInput", "MoModifyFromInput"):
+            return concrete(mapping).ContentRA
+        return None
+
+    def __ReadOutputPart(self, mapping, input_hvos):
+        name = getattr(mapping, "ClassName", None)
+        m = concrete(mapping)
+
+        def index_of(target):
+            if target is None:
+                return None
+            hvo = int(target.Hvo)
+            return input_hvos.index(hvo) if hvo in input_hvos else None
+
+        if name == "MoCopyFromInput":
+            return CopyInput(index_of(m.ContentRA))
+        if name == "MoModifyFromInput":
+            return ModifyInput(index_of(m.ContentRA), m.ModificationRA)
+        if name == "MoInsertNC":
+            return InsertNC(m.ContentRA)
+        if name == "MoInsertPhones":
+            items = []
+            for unit in m.ContentRS:
+                if unit.ClassName == "PhBdryMarker":
+                    items.append(Boundary(self.__BoundaryName(unit)))
+                else:
+                    items.append(unit)
+            return InsertPhones(tuple(items))
+        raise FP_ParameterError(f"Unexpected output mapping class {name!r}.")
 
     def __WSHandle(self, wsHandle):
         """

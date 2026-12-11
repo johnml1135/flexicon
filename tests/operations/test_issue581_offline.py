@@ -235,6 +235,12 @@ def _install_stubs():
         "IMoUnclassifiedAffixMsa", "IMoUnclassifiedAffixMsaFactory",
         "ILexSense", "IWfiMorphBundleRepository", "MsaType",
         "SandboxGenericMSA", "ICmPossibility",
+        "IMoAffixProcessFactory", "IMoCopyFromInputFactory",
+        "IMoInsertPhonesFactory", "IMoInsertNCFactory",
+        "IMoModifyFromInputFactory", "IPhVariableFactory",
+        "IPhIterationContextFactory", "IPhSequenceContextFactory",
+        "IPhSimpleContextSegFactory", "IPhSimpleContextNCFactory",
+        "IPhSimpleContextBdryFactory", "LangProjectTags",
     ):
         setattr(lcm, attr, _identity)
     lcm.LexEntryTags = SimpleNamespace(kClassId=1001)
