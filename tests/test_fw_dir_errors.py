@@ -78,6 +78,10 @@ class TestFwDirOverrideErrors:
         assert flexicon.FP_FieldWorksNotFoundError is FP_FieldWorksNotFoundError
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="FLEXICON_FW_DIR is the Windows FieldWorks override; Linux uses FLEXICON_LCM_DIR (docs/LINUX.md)",
+)
 class TestImportWithBadFwDir:
     def test_import_flexicon_with_bad_fw_dir_raises_named_error(self, tmp_path):
         bad = str(tmp_path / "wrong_fw_dir")
