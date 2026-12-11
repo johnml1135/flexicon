@@ -16,7 +16,9 @@
 #         class, segment or copy index is a diff), the copy/modify index becomes
 #         the position of the input part it names. Each process subrule is keyed
 #         by its rule (the rule's content key from hcxml_norm_diff, i.e. its
-#         name as resolved there, and its MorphemeId if any) and by its ordinal
+#         name as resolved there, with the "-" affix marks HCLoader adds to an
+#         affix rule's name, which is the entry's headword, removed on both
+#         sides) and by its ordinal
 #         among that rule's subrules, so a process moved to another rule, texts
 #         swapped between rules, and reordered subrules are all differences.
 #         The keyed slices are then compared as a sorted list.
@@ -27,9 +29,9 @@
 #         both sides.
 #
 #         What this does NOT compare (it proves the process slice and nothing
-#         wider): the lexical entry, its MorphemeId and gloss (the rule's
-#         MorphemeId is part of the key but its value is not checked against an
-#         entry); isActive; slot, template and stratum membership and slot
+#         wider): the lexical entry, its MorphemeId and gloss (a projection
+#         carries no MorphemeId on a rule, so only the rule name identifies it);
+#         isActive; slot, template and stratum membership and slot
 #         direction; MPR feature groups, head/foot features and stem names on
 #         the rule or MSA; every non-process subrule and its environments
 #         (plain affix forms in a process rule); phonology, natural classes,
@@ -92,11 +94,12 @@ def slices(root):
             _strip_ids(inp)
             _strip_ids(outp)
             # The rule's identity is its key from hcxml_norm_diff (its content key, built from
-            # the rule's name, tied apart by what refers to it), plus its MorphemeId when it has
-            # one; the subrule's identity within it is its position (order decides which
-            # subrule becomes the lexeme form and which the alternates).
-            head = "rule %s morphemeId=%s subrule#%d requiredPartsOfSpeech=%s outputPartOfSpeech=%s" % (
-                rule.get("id"), (rule.findtext("MorphemeId") or "").strip(), ordinal,
+            # the rule's name with the affix marks of its morph type removed, tied apart by what
+            # refers to it); the subrule's identity within it is its position (order decides
+            # which subrule becomes the lexeme form and which the alternates). A projection
+            # carries no MorphemeId for a rule, so the name is the only identity both sides share.
+            head = "rule %s subrule#%d requiredPartsOfSpeech=%s outputPartOfSpeech=%s" % (
+                rule.get("id"), ordinal,
                 rule.get("requiredPartsOfSpeech"), rule.get("outputPartOfSpeech"))
             out.append("\n".join([head, ET.tostring(inp, encoding="unicode").strip(),
                                   ET.tostring(outp, encoding="unicode").strip()]))
@@ -125,6 +128,8 @@ def _as_loaded(root):
 
 def load(path, grammar=False):
     root = ET.parse(path).getroot()
+    for n in root.findall(".//MorphologicalRule/Name"):    # HCLoader names an affix rule by its
+        n.text = (n.text or "").strip().strip("-")         # entry's headword, "-x-", "x-" or "-x"
     if grammar:
         _as_loaded(root)
     nd.canon_tree(root)            # normalises in place (ids and references to content keys)
