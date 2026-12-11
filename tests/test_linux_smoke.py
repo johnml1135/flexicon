@@ -20,6 +20,9 @@ import sys
 import pytest
 
 pytestmark = [
+    # Opens a real (self-made, tmp_path) project through the LCM, so it is
+    # "live"; the offline gate deselects it and CI runs it explicitly.
+    pytest.mark.requires_live_project,
     pytest.mark.skipif(
         sys.platform == "win32" or not os.environ.get("FLEXICON_LCM_DIR"),
         reason="Linux runtime smoke test: set FLEXICON_LCM_DIR (see docs/LINUX.md)",

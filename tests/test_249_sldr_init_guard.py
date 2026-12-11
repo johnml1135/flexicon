@@ -124,8 +124,11 @@ def patched_flexinit(monkeypatch):
     Returns a callable: install(sldr) -> the FakeSldr, so a test can build
     its own Sldr double and have it bound into FLExInit's globals.
     """
-    monkeypatch.setattr(FLExInit, "FwRegistryHelper", FakeFwRegistryHelper())
-    monkeypatch.setattr(FLExInit, "FwUtils", FakeFwUtils())
+    # raising=False: FwRegistryHelper/FwUtils exist only in FLExInit's Windows
+    # branch. On Linux FLExInitialize() takes the ICU path of FLExLinuxRuntime
+    # (idempotent) and these fakes are simply unused.
+    monkeypatch.setattr(FLExInit, "FwRegistryHelper", FakeFwRegistryHelper(), raising=False)
+    monkeypatch.setattr(FLExInit, "FwUtils", FakeFwUtils(), raising=False)
     # raising=False so this fixture cannot mask a behavioural regression as a
     # setup ERROR. If a future edit drops `import System` from FLExInit, the
     # discrimination tests must still RUN and fail on the swallowed

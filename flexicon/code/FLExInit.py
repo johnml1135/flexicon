@@ -36,6 +36,13 @@ except ImportError:
 
 logger.info("Python version: %s" % sys.version)
 
+if sys.platform != "win32":
+    # Linux: pythonnet must be switched to CoreCLR before the first
+    # `import clr` (idempotent; FLExGlobals does the same).
+    from . import FLExLinuxRuntime
+
+    FLExLinuxRuntime.load_coreclr()
+
 import clr
 import System
 
