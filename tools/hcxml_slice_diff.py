@@ -14,14 +14,28 @@
 #         tool therefore compares just those, strictly: every id and IDREF is
 #         first resolved to a content key by hcxml_norm_diff (a wrong natural
 #         class, segment or copy index is a diff), the copy/modify index becomes
-#         the position of the input part it names, and the subrules of each
-#         side are compared as a multiset (rule and subrule order is not data;
-#         what is in a subrule, and in what order, is).
+#         the position of the input part it names. Each process subrule is keyed
+#         by its rule (the rule's content key from hcxml_norm_diff, i.e. its
+#         name as resolved there, and its MorphemeId if any) and by its ordinal
+#         among that rule's subrules, so a process moved to another rule, texts
+#         swapped between rules, and reordered subrules are all differences.
+#         The keyed slices are then compared as a sorted list.
 #
 #         A subrule is a process subrule when it is not "insert one affix form
 #         around the whole stem": it has several input parts or an output other
 #         than InsertSegments + CopyFromInput. The same predicate is applied to
 #         both sides.
+#
+#         What this does NOT compare (it proves the process slice and nothing
+#         wider): the lexical entry, its MorphemeId and gloss (the rule's
+#         MorphemeId is part of the key but its value is not checked against an
+#         entry); isActive; slot, template and stratum membership and slot
+#         direction; MPR feature groups, head/foot features and stem names on
+#         the rule or MSA; every non-process subrule and its environments
+#         (plain affix forms in a process rule); phonology, natural classes,
+#         parts of speech outside the rule's POS pair; morph types other than
+#         the prefix/suffix reduplication hint; and anything HCLoader adds. A
+#         rule renamed on both sides alike is not seen.
 #
 #         Calibrated on the FieldWorks witnesses: applied to a witness
 #         projection against its own grammar.xml it reports no process
@@ -66,7 +80,7 @@ def slices(root):
     replaced by the position of the part it names."""
     out = []
     for rule in root.iter("MorphologicalRule"):
-        for sub in rule.iter("MorphologicalSubrule"):
+        for ordinal, sub in enumerate(rule.iter("MorphologicalSubrule")):
             if not _is_process(sub):
                 continue
             inp = copy.deepcopy(sub.find("MorphologicalInput"))
@@ -77,7 +91,12 @@ def slices(root):
                     k.set("index", "part%d" % ids.index(k.get("index")))
             _strip_ids(inp)
             _strip_ids(outp)
-            head = "rule requiredPartsOfSpeech=%s outputPartOfSpeech=%s" % (
+            # The rule's identity is its key from hcxml_norm_diff (its content key, built from
+            # the rule's name, tied apart by what refers to it), plus its MorphemeId when it has
+            # one; the subrule's identity within it is its position (order decides which
+            # subrule becomes the lexeme form and which the alternates).
+            head = "rule %s morphemeId=%s subrule#%d requiredPartsOfSpeech=%s outputPartOfSpeech=%s" % (
+                rule.get("id"), (rule.findtext("MorphemeId") or "").strip(), ordinal,
                 rule.get("requiredPartsOfSpeech"), rule.get("outputPartOfSpeech"))
             out.append("\n".join([head, ET.tostring(inp, encoding="unicode").strip(),
                                   ET.tostring(outp, encoding="unicode").strip()]))
