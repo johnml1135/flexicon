@@ -31,18 +31,25 @@ def blank_sandbox():
 
     import flexicon
     from flexicon import FLExProject
-    from tests.operations.test_fx01_transaction_phoneme_live import _create_blank_project
 
     flexicon.FLExInitialize()
     root = tempfile.mkdtemp(prefix="fx04_scratch_")
-    project = FLExProject()
+    project = None
     try:
-        path = _create_blank_project(root, "Fx04Scratch")
+        # FLExProject.CreateProject works on Windows and Linux (fx-03); the
+        # fx-01 helper needs SIL.FieldWorks, which is Windows-only.
+        created = FLExProject.CreateProject("Fx04Scratch", root)
+        created.CloseProject()
+        import os
+
+        path = os.path.join(root, "Fx04Scratch", "Fx04Scratch.fwdata")
+        project = FLExProject()
         project.OpenProject(path, writeEnabled=True, undoable=False)
         yield project
     finally:
         try:
-            project.CloseProject()
+            if project is not None:
+                project.CloseProject()
         except Exception:
             pass
         shutil.rmtree(root, ignore_errors=True)
