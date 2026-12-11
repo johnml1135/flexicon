@@ -78,6 +78,18 @@ class FP_MigrationRequired(FP_ProjectError):
         super().__init__(message)
 
 
+class FP_ProjectExistsError(FP_ProjectError):
+    """Raised by ``FLExProject.CreateProject`` when the project already exists.
+
+    CreateProject never overwrites: the caller must pick another name or
+    remove the old project deliberately.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        super().__init__("Project already exists, not overwriting: %s" % path)
+
+
 # Runtime errors
 
 

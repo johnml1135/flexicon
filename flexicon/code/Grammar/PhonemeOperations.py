@@ -56,6 +56,7 @@ from ..Shared.catalog import (
     parse_etic_gloss_list,
 )
 from ..Shared.object_resolution import concrete
+from ..Shared import project_seed
 
 
 # Canonical relative subdir for the BasicIPAInfo catalog under FWCodeDir.
@@ -161,6 +162,142 @@ class PhonemeOperations(BaseOperations):
                 yield phoneme
 
     @OperationsMethod
+    def EnsurePhonemeSet(self):
+        """
+        Return the project's phoneme set, creating a default one if missing.
+
+        A blank LCM project (``CreateCacheWithNewBlankLangProj``, or
+        ``FLExProject.CreateProject`` before seeding) has no phoneme set, so
+        ``Create`` could not add a phoneme and HermitCrab's loader could not
+        build a character table. Idempotent: a project that already has a set
+        is left untouched and its first set is returned.
+
+        Returns:
+            IPhPhonemeSet: ``PhonemeSetsOS[0]``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not opened with write enabled
+                and no phoneme set exists. (A read-only project that already
+                has a set simply returns it.)
+
+        Example:
+            >>> phoneme_set = project.Phonemes.EnsurePhonemeSet()
+            >>> project.Phonemes.EnsurePhonemeSet() == phoneme_set
+            True
+
+        See Also:
+            Create, CreateBoundaryMarker
+        """
+        phon_data = self.project.lp.PhonologicalDataOA
+        if phon_data is not None and phon_data.PhonemeSetsOS.Count > 0:
+            return phon_data.PhonemeSetsOS[0]
+
+        self._EnsureWriteEnabled()
+        with self._TransactionCM("Ensure phoneme set"):
+            phoneme_set, _ = project_seed.ensure_phoneme_set(self.project.project)
+        return phoneme_set
+
+    @OperationsMethod
+    def GetBoundaryMarkers(self):
+        """
+        Return the boundary markers of the phoneme set.
+
+        Returns:
+            list: ``IPhBdryMarker`` objects; empty when there is no phoneme set.
+
+        Example:
+            >>> for marker in project.Phonemes.GetBoundaryMarkers():
+            ...     print(project.Phonemes.GetBoundaryMarkerRepresentation(marker))
+        """
+        phon_data = self.project.lp.PhonologicalDataOA
+        if phon_data is None or phon_data.PhonemeSetsOS.Count == 0:
+            return []
+        return list(phon_data.PhonemeSetsOS[0].BoundaryMarkersOC)
+
+    @OperationsMethod
+    def GetBoundaryMarkerRepresentation(self, marker):
+        """
+        Return the text of a boundary marker's first code (e.g. ``'+'``), or
+        ``''`` if it has none.
+        """
+        self._ValidateParam(marker, "marker")
+        for code in marker.CodesOS:
+            for ws_id in code.Representation.AvailableWritingSystemIds:
+                text = normalize_text(ITsString(code.Representation.get_String(ws_id)).Text)
+                if text:
+                    return text
+        return ""
+
+    @OperationsMethod
+    def CreateBoundaryMarker(self, kind="morpheme", representation=None):
+        """
+        Create a boundary marker with FieldWorks' well-known guid.
+
+        FieldWorks' default project has two, and phonological rules and
+        HermitCrab refer to them by guid: the morpheme boundary ``'+'``
+        (``LangProjectTags.kguidPhRuleMorphBdry``) and the word boundary
+        ``'#'`` (``kguidPhRuleWordBdry``). HCLoader indexes the character
+        table by ``'+'`` unconditionally, so a project without it fails to
+        load. The marker's name and code are written in the default vernacular
+        writing system, as FieldWorks' template does. Creates the phoneme set
+        first if needed. Idempotent: if the marker already exists it is
+        returned unchanged.
+
+        Args:
+            kind (str): ``"morpheme"`` or ``"word"``.
+            representation (str): The character(s) to write; default ``'+'``
+                for morpheme and ``'#'`` for word.
+
+        Returns:
+            IPhBdryMarker: the new or existing marker.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not opened with write enabled.
+            FP_ParameterError: If ``kind`` is not ``"morpheme"``/``"word"`` or
+                ``representation`` is empty.
+
+        Example:
+            >>> plus = project.Phonemes.CreateBoundaryMarker("morpheme")
+            >>> hash_ = project.Phonemes.CreateBoundaryMarker("word")
+
+        See Also:
+            EnsureBoundaryMarkers, EnsurePhonemeSet
+        """
+        self._EnsureWriteEnabled()
+        if kind not in project_seed.BOUNDARY_KINDS:
+            raise FP_ParameterError(
+                f"Boundary marker kind must be one of "
+                f"{sorted(project_seed.BOUNDARY_KINDS)}, got {kind!r}"
+            )
+        if representation is not None and not str(representation).strip():
+            raise FP_ParameterError("Representation cannot be empty")
+
+        with self._TransactionCM(f"Create {kind} boundary marker"):
+            marker, _ = project_seed.ensure_boundary_marker(
+                self.project.project, kind, representation
+            )
+        return marker
+
+    @OperationsMethod
+    def EnsureBoundaryMarkers(self):
+        """
+        Make sure both default boundary markers exist ('+' morpheme, '#' word).
+
+        Returns:
+            dict: ``{"morpheme": IPhBdryMarker, "word": IPhBdryMarker}``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not opened with write enabled.
+
+        See Also:
+            CreateBoundaryMarker
+        """
+        return {
+            kind: self.CreateBoundaryMarker(kind)
+            for kind in ("morpheme", "word")
+        }
+
+    @OperationsMethod
     def Create(self, representation, wsHandle=None):
         """
         Create a new phoneme.
@@ -176,7 +313,7 @@ class PhonemeOperations(BaseOperations):
             FP_ReadOnlyError: If the project is not opened with write enabled.
             FP_NullParameterError: If representation is None.
             FP_ParameterError: If representation is empty, or if a phoneme
-                with this representation already exists, or if no phoneme set exists.
+                with this representation already exists.
 
         Example:
             >>> phonemeOps = PhonemeOperations(project)
@@ -192,7 +329,8 @@ class PhonemeOperations(BaseOperations):
             - Representation should use IPA symbols
             - Standard convention is to enclose in slashes: /p/
             - Phoneme must be unique within the phoneme set
-            - Requires at least one phoneme set to exist in the project
+            - Creates the default phoneme set first if the project has none
+              (a blank project has none), see EnsurePhonemeSet
             - The phoneme gets one code whose representation is
               ``representation`` (as FieldWorks' UI does). Call ``AddCode``
               only for further allophones; adding the same string again
@@ -212,15 +350,8 @@ class PhonemeOperations(BaseOperations):
         if self.Exists(representation, wsHandle):
             raise FP_ParameterError(f"Phoneme '{representation}' already exists")
 
-        # Get or create phoneme set
-        phon_data = self.project.lp.PhonologicalDataOA
-        if not phon_data:
-            raise FP_ParameterError("No phonological data in project")
-
-        if phon_data.PhonemeSetsOS.Count == 0:
-            raise FP_ParameterError("No phoneme set exists in project")
-
-        phoneme_set = phon_data.PhonemeSetsOS[0]
+        # A blank project has no phoneme set; make the default one first.
+        phoneme_set = self.EnsurePhonemeSet()
 
         # Get the writing system handle
         wsHandle = self.__WSHandle(wsHandle)
