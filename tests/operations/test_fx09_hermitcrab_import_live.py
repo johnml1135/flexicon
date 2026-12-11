@@ -8,7 +8,7 @@
 #   XML. Also checks that a refused grammar writes nothing.
 #
 #   Needs: FLEXICON_LCM_DIR (Linux), FPC_DIR (fieldworks-parser-conformance
-#   checkout, default /home/johnm/work/fieldworks-parser-conformance) and
+#   checkout; required, no default) and
 #   HC_PROJECT_DLL (built tools/hc-project of the vendor-hcloader branch).
 #   With FLEXLIBS_REQUIRE_LIVE=1 a missing piece FAILS instead of skipping.
 #
@@ -27,7 +27,7 @@ import pytest
 pytestmark = pytest.mark.requires_live_project
 
 _REQUIRE_LIVE = os.environ.get("FLEXLIBS_REQUIRE_LIVE") == "1"
-FPC_DIR = os.environ.get("FPC_DIR", "/home/johnm/work/fieldworks-parser-conformance")
+FPC_DIR = os.environ.get("FPC_DIR", "")
 HC_DLL = os.environ.get("HC_PROJECT_DLL", "")
 
 CASES = [

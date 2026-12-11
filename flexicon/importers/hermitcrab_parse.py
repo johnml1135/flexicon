@@ -234,6 +234,28 @@ class GrammarModel:
         return False
 
 
+# ---------------------------------------------------------------- attribute audit
+
+# Attributes the DTD allows that the importer maps nowhere. A grammar may carry the
+# DTD default (the value HCLoader produces); any other value is refused by named path,
+# never dropped (no silent fallback). Each entry: (element, attribute) ->
+# (default value, why it cannot be imported).
+UNMAPPED_DEFAULTS = {
+    ("AffixTemplate", "final"): (
+        "true", "FieldWorks' IMoInflAffixTemplate.Final is what HCLoader reads "
+                "(HCLoader.cs:1678) but flexicon has no setter for it"),
+    ("Stratum", "phonologicalRuleOrder"): (
+        "linear", "HCLoader never sets a stratum's phonological rule order "
+                  "(a projected project always has the default)"),
+    ("MorphologicalRule", "blockable"): (
+        "true", "HCLoader never sets blockable (a projected project always has "
+                "the default)"),
+}
+
+# isActive="no" is refused on every element except these: the importer maps a
+# co-occurrence rule's inactivity to FieldWorks' Disabled flag.
+_INACTIVE_MAPPED = ("MorphemeCoOccurrenceRule", "AllomorphCoOccurrenceRule")
+
 # ---------------------------------------------------------------- helpers
 
 _ID_RE = re.compile(r"\s+")
@@ -333,6 +355,7 @@ class _Parser:
         strata = strata_el.findall("Stratum") if strata_el is not None else []
         stratum = self.pick_stratum(lang, strata)
         m_table = self.table_of(lang, stratum)
+        self.main_table = m_table.get("id")
         self.parse_table(m_table, m)
         self.parse_classes(lang, m)
         self.parse_phon_rules(lang, stratum, m)
@@ -341,13 +364,27 @@ class _Parser:
         self.classify_rules(stratum, m)
         self.parse_entries(stratum, m)
         self.parse_cooccurrence(lang, m)
+        self.audit_attributes()
         return m
+
+    def audit_attributes(self):
+        """Catch-all after the specific checks: every attribute the importer maps
+        nowhere must hold its default, and no element may be inactive, else it is
+        refused by named path (nothing is silently dropped)."""
+        for el in self.root.iter():
+            if el.tag not in _INACTIVE_MAPPED:
+                self.refuse_inactive(el)
+            for attr, value in el.attrib.items():
+                entry = UNMAPPED_DEFAULTS.get((el.tag, attr))
+                if entry is not None and value != entry[0]:
+                    self.refuse(el, '%s="%s" is not imported (default "%s"; %s)'
+                                % (attr, value, entry[0], entry[1]), attr)
 
     # -- parts of speech, features, mpr
     def parse_pos(self, lang, m):
         container = lang.find("PartsOfSpeech")
         if container is None:
-            raise HermitCrabImportRefusal("Language", "no PartsOfSpeech element (unsupported)")
+            self.refuse(lang, "no PartsOfSpeech element")
         for el in container.findall("PartOfSpeech"):
             ident = el.get("id")
             self.register(el, ident, "PartOfSpeech")
@@ -454,9 +491,6 @@ class _Parser:
             for ch in surface:
                 if ch.tag != "Name" and (len(ch) > 0 or (ch.text or "").strip()):
                     self.refuse(ch, "the Surface stratum holds nothing in FieldWorks")
-        order = stratum.get("morphologicalRuleOrder")
-        if order is not None:
-            self._order = order
         return stratum
 
     def table_of(self, lang, stratum):
@@ -808,6 +842,15 @@ class _Parser:
             self.refuse(out, "output shape %s (only InsertSegments+CopyFromInput or "
                              "CopyFromInput+InsertSegments; other outputs are affix "
                              "processes, not yet imported)" % "+".join(names))
+        copy = next(k for k in kids if k.tag == "CopyFromInput")
+        if copy.get("index") != seqs[0].get("id"):
+            self.refuse(copy, 'index="%s" is not the MorphologicalInput\'s own '
+                              "PhoneticSequence (an affix copies its whole stem)"
+                        % copy.get("index"), "index")
+        table = ins.get("characterDefinitionTable")
+        if table is not None and table != self.main_table:
+            self.refuse(ins, 'characterDefinitionTable="%s" is not the stratum\'s table'
+                        % table, "characterDefinitionTable")
         shape = ins.findtext("PhoneticShape") or ""
         form = affix_form(shape, prefix)
         if form is None:
@@ -979,8 +1022,6 @@ class _Parser:
                 self.refuse(stratum, 'slot rule "%s": requiredPartsOfSpeech != '
                                      "outputPartOfSpeech (an inflectional affix cannot "
                                      "change the category)" % rule.id)
-        if order is not None:
-            m.unmapped.append('Stratum@morphologicalRuleOrder="%s" (ignored)' % order)
 
     # -- lexical entries
     def parse_entries(self, stratum, m):
@@ -1063,8 +1104,13 @@ class _Parser:
                 for i in [primary] + others:
                     if i not in ids:
                         self.refuse(el, 'names unknown id "%s"' % i)
-                out.append(CoOccurrence(primary, others, adj,
-                                        el.get("isActive") != "no", is_allo))
+                active = el.get("isActive") != "no"
+                if not active:
+                    m.unmapped.append(
+                        '%s: isActive="no" is imported as a Disabled prohibition, which '
+                        "HCLoader skips, so it is invisible in the projection"
+                        % self.w.path(el))
+                out.append(CoOccurrence(primary, others, adj, active, is_allo))
 
 
 ADJACENCY = {"anywhere": 0, "somewhereToLeft": 1, "somewhereToRight": 2,

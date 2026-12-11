@@ -78,6 +78,7 @@ def _env_text(env, nc_abbrev, seg_rep):
 
 class _Importer:
     def __init__(self, project, model):
+        # Lazy, like _runtime(): importing this module must not load the .NET runtime.
         from flexicon import Boundary, NC, Seg
         self.Boundary, self.NC, self.Seg = Boundary, NC, Seg
         self.p = project
@@ -132,11 +133,13 @@ class _Importer:
                     [(self.feat[f], self.sym[s]) for f, s in ph.values], owner=obj)
             self.seg[ph.id] = obj
             self.note(ph.id, obj, "PhPhoneme")
-        marks = {}
+        # The well-known markers ("+", "#") are seeded by EnsureBoundaryMarkers; check
+        # each declared one exists in the project rather than count it on trust.
+        have = {self.p.Phonemes.GetBoundaryMarkerRepresentation(b)
+                for b in self.p.Phonemes.GetBoundaryMarkers()}
         for ident, rep in self.m.boundaries:
-            marks[ident] = rep
-        for ident, rep in self.m.boundaries:
-            # The well-known markers are seeded by CreateProject / EnsureBoundaryMarkers.
+            if rep not in have:
+                raise RuntimeError("boundary marker %r is not in the new project" % rep)
             self.counts["PhBdryMarker"] = self.counts.get("PhBdryMarker", 0) + 1
         for c in self.m.seg_classes:
             nc = self.p.NaturalClasses.Create(c.name, env_abbreviation(c.name))
@@ -164,7 +167,7 @@ class _Importer:
                                    minus=tuple(constraint(v) for v in c.minus)))
         return out
 
-    def side(self, template, left, constraint):
+    def side(self, template, constraint):
         if template is None:
             return None
         items = self.pattern(template.contexts, constraint)
@@ -194,8 +197,8 @@ class _Importer:
             for i, s in enumerate(r.subrules):
                 kw = dict(
                     output_change=self.pattern(s.output, constraint),
-                    left_context=self.side(s.left, True, constraint),
-                    right_context=self.side(s.right, False, constraint))
+                    left_context=self.side(s.left, constraint),
+                    right_context=self.side(s.right, constraint))
                 if i == 0:
                     ops.WireRule(rule, input_pattern=inp or None, **kw)
                 else:
@@ -354,11 +357,10 @@ def ImportHermitCrabGrammar(grammar_xml_path, project_dir, name,
         outputs, head features, stem names, compounding rules and enclitics are
         refused by name; see ``docs/HERMITCRAB_IMPORT.md``.
     """
-    from flexicon import FLExProject
-    from flexicon.code import FLExInit
+    FLExProject, flexicon_initialize = _runtime()
 
     model = parse_grammar(grammar_xml_path)       # refusals happen here, before any write
-    FLExInit.FLExInitialize()
+    flexicon_initialize()
     folder = os.path.join(project_dir, name)
     existed = os.path.exists(folder)
     project = FLExProject.CreateProject(
@@ -366,17 +368,50 @@ def ImportHermitCrabGrammar(grammar_xml_path, project_dir, name,
     try:
         imp = _Importer(project, model)
         imp.run()
-    except BaseException:
-        try:
-            project.CloseProject()
-        finally:
-            if not existed:
-                shutil.rmtree(folder, ignore_errors=True)
+        # The save is part of the all-or-nothing contract: a failing close removes
+        # the project like a failing write.
+        project.CloseProject()
+    except BaseException as err:
+        _discard(project, folder, existed, err)
         raise
     path = os.path.join(folder, name + ".fwdata")
-    project.CloseProject()
     return {"project": path, "name": name, "counts": imp.counts,
             "guid_map": imp.guids, "unmapped": list(model.unmapped)}
+
+
+def _runtime():
+    """The FieldWorks-backed pieces, imported on first use so that importing this
+    module (and the parser) never loads the .NET runtime."""
+    from flexicon import FLExProject
+    from flexicon.code import FLExInit
+    return FLExProject, FLExInit.FLExInitialize
+
+
+def _discard(project, folder, existed, original):
+    """Remove the half-made project after ``original`` was raised.
+
+    A failure while closing or deleting must not replace ``original`` (the root
+    cause the person needs to see): it is logged and attached to ``original`` as a
+    note, and ``original`` propagates. A folder that existed before the import is
+    never deleted.
+    """
+    problems = []
+    try:
+        project.CloseProject()
+    except Exception as close_err:  # noqa: BLE001 - cleanup must not mask the cause
+        problems.append("closing the half-made project failed: %s: %s"
+                        % (type(close_err).__name__, close_err))
+    if not existed:
+        try:
+            shutil.rmtree(folder)
+        except FileNotFoundError:
+            pass
+        except OSError as rm_err:
+            problems.append("removing %s failed: %s" % (folder, rm_err))
+    for problem in problems:
+        logger.warning("HermitCrab import cleanup: %s", problem)
+        if hasattr(original, "add_note"):
+            original.add_note("cleanup: " + problem)
 
 
 def main(argv=None):
@@ -400,6 +435,8 @@ def main(argv=None):
     except Exception as e:  # noqa: BLE001 - report and exit non-zero
         print("FAILED %s: %s" % (type(e).__name__, e), file=sys.stderr)
         return EXIT_FAILED
+    for note in report["unmapped"]:
+        print("NOTE unmapped: %s" % note, file=sys.stderr)
     out = os.path.join(args.out_dir, name, "author-response.json")
     with open(out, "w", encoding="utf-8") as fh:
         json.dump({"guidMap": report["guid_map"], "authored": report["counts"],
