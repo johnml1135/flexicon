@@ -2566,7 +2566,7 @@ class AllomorphOperations(BaseOperations):
         self._ValidateParam(allomorph_or_hvo, "allomorph_or_hvo")
         allomorph = self._Resolve(allomorph_or_hvo, "MoForm")
         owner = self._GetTypedOwner(allomorph)
-        if owner is None or not hasattr(owner, "AlternateFormsOS"):
+        if owner is None or getattr(owner, "AlternateFormsOS", None) is None:
             raise FP_ParameterError("Allomorph has no owning entry")
         members = self._Members(owner, "AlternateFormsOS")
         members.require(allomorph)
@@ -2686,7 +2686,7 @@ class AllomorphOperations(BaseOperations):
             self.__RequireClass(nc, ("PhNCSegments", "PhNCFeatures"), slot)
             return ("nc", nc)
         if isinstance(elem, Boundary):
-            return ("bdry", self.__ResolveAffixBoundary(elem.marker, slot))
+            return ("bdry", self.__FindAffixBoundary(elem.marker, slot))
         raise FP_ParameterError(
             f"{slot}: expected Seg, NC or Boundary, got {type(elem).__name__}.")
 
@@ -2718,7 +2718,7 @@ class AllomorphOperations(BaseOperations):
                 for j, item in enumerate(items):
                     islot = f"{slot}.items[{j}]"
                     if isinstance(item, Boundary):
-                        marker = self.__ResolveAffixBoundary(item.marker, islot)
+                        marker = self.__FindAffixBoundary(item.marker, islot)
                         self.__RequireCodeText(marker, islot)
                         units.append(marker)
                     else:
@@ -2780,7 +2780,7 @@ class AllomorphOperations(BaseOperations):
                 "writing system, so HermitCrab cannot load it "
                 "(HCLoader.cs 1440-1451).")
 
-    def __ResolveAffixBoundary(self, marker_name, slot):
+    def __FindAffixBoundary(self, marker_name, slot):
         phon = self.project.lp.PhonologicalDataOA
         if phon is None or phon.PhonemeSetsOS.Count == 0:
             raise FP_ParameterError(f"{slot}: project has no phoneme set / boundary markers.")
@@ -2841,63 +2841,67 @@ class AllomorphOperations(BaseOperations):
 
     def __NewContext(self, kind, obj, services, owner_add):
         """Create a simple context, own it via ``owner_add``, then populate."""
-        ctx = services[{"seg": "seg", "nc": "ncctx", "bdry": "bdry"}[kind]].Create()
-        owner_add(ctx)                      # ownership before population
-        ctx.FeatureStructureRA = obj
-        return ctx
+        with self._TransactionCM("Create affix process context"):
+            ctx = services[{"seg": "seg", "nc": "ncctx", "bdry": "bdry"}[kind]].Create()
+            owner_add(ctx)                  # ownership before population
+            ctx.FeatureStructureRA = obj
+            return ctx
 
     def __BuildInputParts(self, process, plan_in, services):
-        phon = self.project.lp.PhonologicalDataOA
-        for part in plan_in:
-            tag = part[0]
-            if tag == "var":
-                process.InputOS.Add(services["variable"].Create())
-            elif tag == "ctx":
-                kind, obj = part[1]
-                self.__NewContext(kind, obj, services, process.InputOS.Add)
-            elif tag == "seq":
-                seq = services["sequence"].Create()
-                process.InputOS.Add(seq)    # MembersRS needs an owned sequence
-                seq = concrete(seq)
-                for kind, obj in part[1]:
-                    member = self.__NewContext(kind, obj, services, phon.ContextsOS.Add)
-                    seq.MembersRS.Add(member)
-            else:                           # iter
-                _, minimum, maximum, (kind, obj) = part
-                it = services["iteration"].Create()
-                process.InputOS.Add(it)
-                it = concrete(it)
-                it.Minimum = minimum
-                it.Maximum = maximum
-                it.MemberRA = self.__NewContext(kind, obj, services, phon.ContextsOS.Add)
+        with self._TransactionCM("Build affix process input"):
+            phon = self.project.lp.PhonologicalDataOA
+            for part in plan_in:
+                tag = part[0]
+                if tag == "var":
+                    process.InputOS.Add(services["variable"].Create())
+                elif tag == "ctx":
+                    kind, obj = part[1]
+                    self.__NewContext(kind, obj, services, process.InputOS.Add)
+                elif tag == "seq":
+                    seq = services["sequence"].Create()
+                    process.InputOS.Add(seq)    # MembersRS needs an owned sequence
+                    seq = concrete(seq)
+                    for kind, obj in part[1]:
+                        member = self.__NewContext(kind, obj, services, phon.ContextsOS.Add)
+                        seq.MembersRS.Add(member)
+                else:                           # iter
+                    _, minimum, maximum, (kind, obj) = part
+                    it = services["iteration"].Create()
+                    process.InputOS.Add(it)
+                    it = concrete(it)
+                    it.Minimum = minimum
+                    it.Maximum = maximum
+                    it.MemberRA = self.__NewContext(kind, obj, services, phon.ContextsOS.Add)
 
     def __BuildOutputParts(self, process, plan_out, services):
-        for part in plan_out:
-            tag = part[0]
-            if tag == "copy":
-                m = services["copy"].Create()
-                process.OutputOS.Add(m)
-                concrete(m).ContentRA = process.InputOS[part[1]]
-            elif tag == "modify":
-                m = services["modify"].Create()
-                process.OutputOS.Add(m)
-                m = concrete(m)
-                m.ContentRA = process.InputOS[part[1]]
-                m.ModificationRA = part[2]
-            elif tag == "nc":
-                m = services["nc"].Create()
-                process.OutputOS.Add(m)
-                concrete(m).ContentRA = part[1]
-            else:                           # phones
-                m = services["phones"].Create()
-                process.OutputOS.Add(m)
-                m = concrete(m)
-                for unit in part[1]:
-                    m.ContentRS.Add(unit)
+        with self._TransactionCM("Build affix process output"):
+            for part in plan_out:
+                tag = part[0]
+                if tag == "copy":
+                    m = services["copy"].Create()
+                    process.OutputOS.Add(m)
+                    concrete(m).ContentRA = process.InputOS[part[1]]
+                elif tag == "modify":
+                    m = services["modify"].Create()
+                    process.OutputOS.Add(m)
+                    m = concrete(m)
+                    m.ContentRA = process.InputOS[part[1]]
+                    m.ModificationRA = part[2]
+                elif tag == "nc":
+                    m = services["nc"].Create()
+                    process.OutputOS.Add(m)
+                    concrete(m).ContentRA = part[1]
+                else:                           # phones
+                    m = services["phones"].Create()
+                    process.OutputOS.Add(m)
+                    m = concrete(m)
+                    for unit in part[1]:
+                        m.ContentRS.Add(unit)
 
     def __ClearOwningSequence(self, seq):
-        while seq.Count > 0:
-            seq.RemoveAt(seq.Count - 1)
+        with self._TransactionCM("Clear affix process sequence"):
+            while seq.Count > 0:
+                seq.RemoveAt(seq.Count - 1)
 
     def __AffixProcessPoolMembers(self, process, only=None):
         """Contexts parked in ContextsOS for the process's input (snapshot)."""
@@ -2918,9 +2922,10 @@ class AllomorphOperations(BaseOperations):
         if phon is None or not members:
             return
         pool = self._Members(phon, "ContextsOS")
-        for member in members:
-            if member is not None and pool.contains(member):
-                pool.remove(member)
+        with self._TransactionCM("Remove affix process pool members"):
+            for member in members:
+                if member is not None and pool.contains(member):
+                    pool.remove(member)
 
     # -- affix process: read back -----------------------------------------
 
