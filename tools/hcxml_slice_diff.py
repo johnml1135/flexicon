@@ -115,6 +115,10 @@ def load(path, grammar=False):
 def diff(grammar_xml, projection_xml):
     """Unified diff lines between the grammar's and the projection's process subrules
     (empty when they hold the same multiset)."""
+    if not has_process(grammar_xml):
+        # nothing to compare, but the project must not have grown a process either
+        return ["projection holds a process subrule that grammar.xml does not"] \
+            if has_process(projection_xml) else []
     want = sorted(slices(load(grammar_xml, True)))
     got = sorted(slices(load(projection_xml)))
     if want == got:
@@ -124,8 +128,14 @@ def diff(grammar_xml, projection_xml):
         "grammar.xml", "projection", lineterm="", n=2))
 
 
+def has_process(grammar_xml):
+    """True when the raw grammar.xml has a process subrule (no normalising: it is cheap, and
+    lets a caller skip the comparison of a big grammar that has none)."""
+    return any(_is_process(sub) for sub in ET.parse(grammar_xml).getroot().iter("MorphologicalSubrule"))
+
+
 def count(grammar_xml):
-    return len(slices(load(grammar_xml, True)))
+    return len(slices(load(grammar_xml, True))) if has_process(grammar_xml) else 0
 
 
 if __name__ == "__main__":

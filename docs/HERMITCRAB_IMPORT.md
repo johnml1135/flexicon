@@ -25,6 +25,7 @@ the CLI also prints each `unmapped` entry to stderr as `NOTE unmapped: ...`.
 | Phonological rewrite rules | multi-sub-rule, direction, alpha variables, POS and MPR constraints, boundary conditions |
 | Exception (MPR) features | required on MSAs and rules |
 | Prefix and suffix morphological rules | one affix entry, alternates from later subrules |
+| Affix processes (fx-10) | a subrule with several input parts and/or an output other than "insert the form, copy the stem": one `MoAffixProcess` allomorph per subrule, see below |
 | Affix templates and slots | prefix slots outermost first |
 | Derivational affixes | unslotted rules listed by the stratum; need a required POS |
 | Stem entries | allomorphs, required environments, gloss or morpheme id |
@@ -34,8 +35,9 @@ the CLI also prints each `unmapped` entry to stderr as `NOTE unmapped: ...`.
 ## Refused by name (error path begins `HermitCrabInput/Language/...`)
 
 Strata layouts beyond one main stratum (HCLoader strata defect), Clitics strata, metathesis
-rules, optional or iterated contexts in phonological rules, circumfix and other affix-process
-outputs (multi-part input), realizational and compounding rules, head features, stem names,
+rules, optional or iterated contexts in phonological rules, a circumfix output (one input
+part, insert-copy-insert; HCLoader reads a circumfix from an entry's prefix and suffix
+allomorphs, not from a process), an affix process with an environment, realizational and compounding rules, head features, stem names,
 foot features, families, `partial`, `isCliticRule`, `requiredStemName`, `multipleApplication != 1`,
 excluded MPR features, `type="require"` co-occurrence, inactive objects (`isActive="no"` anywhere
 except a co-occurrence rule, which becomes Disabled),
@@ -48,10 +50,60 @@ names something other than the rule's own stem or table, non-`+`/`#` boundary
 representations, featureless natural classes in contexts, duplicate ids, and a derivational
 rule with no required part of speech.
 
+## Affix processes (fx-10)
+
+A morphological subrule is a *process* when it is not "one input part and an output that is the
+inserted form plus a copy of that part". flexicon authors it with
+`AllomorphOperations.CreateAffixProcess`; the parser's `process_subrule` cites each HCLoader line.
+
+| grammar.xml | flexicon spec | HCLoader reads it as |
+|---|---|---|
+| `OptionalSegmentSequence min=0 max=-1` over a featureless class | `AnyPart` | `IPhVariable`, `AnyStar` (HCLoader.cs 1383-1407) |
+| one context (segment, feature or segment class, `+`) | that element | `LoadPatternNode` (2362-2440) |
+| several contexts in one part | a list | the same, in order |
+| `OptionalSegmentSequence min=m max=n` over one context | `IterationPart` | a quantified node |
+| `CopyFromInput index` | `CopyInput(part)` | `IMoCopyFromInput`, named by its part's 1-based position (1409-1470) |
+| `InsertSegments` | `InsertPhones` | the first code of each member, concatenated and re-segmented (1432-1450) |
+| `InsertSimpleContext` | `InsertNC` | `IMoInsertNC` |
+| `ModifyFromInput` with a feature class | `ModifyInput` | `IMoModifyFromInput` |
+| `MorphologicalOutput@redupMorphType` prefix or suffix | the entry's morph type | `ReduplicationHint` (1472-1486) |
+
+The subrule that comes last becomes the entry's lexeme form and the earlier ones its alternates
+in order (HCLoader enumerates `AlternateFormsOS.Concat(LexemeFormOA)`, so the order the importer
+authors them in is the order HCLoader loads them; the importer asserts it after writing).
+
+Refused, each by element path: a `RequiredEnvironments` on a process (HCLoader reads none from a
+process allomorph, so the environment would be lost); a bad `redupMorphType`; a copy or modify
+`index` that names no input part; duplicate or missing part ids; min other than 0 (or a bound
+other than -1) of any-material; a single featureless context; an iterated group of several
+contexts; a word boundary or alpha variables in an input part; a modification by a segment class;
+an empty or unreadably segmented inserted shape (it must have exactly one segmentation that the
+first codes of its members reproduce); a process with one part and one action (HCLoader
+does not load it: `IsValidRuleForm`, 549-553); a process in a slot whose direction the
+subrules do not give, or a slot mixing directions.
+
+**No witness.** No fpc grammar that has an affix process has a FieldWorks witness, so the import
+of these cannot be compared with the whole-project witness the other constructs use. What is
+checked instead, strictly, is the slice HCLoader reads back verbatim: `tools/hcxml_slice_diff.py`
+compares the process subrules of the imported project's HCLoader projection with the same
+subrules of the grammar.xml (ids and references resolved to content keys by the same normaliser;
+a copy or modify index becomes the position of the part it names; the subrules of each side
+compared as a multiset). It is not a whole-grammar comparison: HCLoader adds strata, boundary
+quantifiers around stem patterns, head features and its own natural class "Any", so a whole
+grammar.xml cannot equal its projection. The tool is calibrated offline
+(`test_fx10_hcxml_slice_diff.py`: it reports a changed part class, repetition bound, inserted text,
+copy target, action order and a missing subrule) and the survey applies it to every grammar it
+imports. These grammars are therefore *importable and loadable, with their process equal to
+grammar.xml*; they are not witnessed until a FieldWorks witness is built (epic #164).
+
 ## Not yet
 
-Affix processes (fx-08 authoring exists but the importer refuses them), compound rules (fx-06),
-head features (fx-07), stem names, metathesis, strata layout.
+Circumfixes (the one witnessed grammar with one, `adhoc-prohibition-affix-environment-copies`, is a
+cross product of prefix and suffix allomorphs of a circumfix entry, a different mechanism from a
+process), compound rules (fx-06), head features (fx-07), stem names, metathesis, strata layout. The
+first three were scoped for fx-10 and not done: every fpc grammar that uses head features, stem
+names or compounding also needs a head-feature system and syntactic feature structures that the
+importer does not yet read, and none has a witness to check an attempt against.
 
 Every attribute the DTD allows on a covered element is either read, mapped, or refused by named
 path (`UNMAPPED_DEFAULTS` and the `audit_attributes` catch-all in `hermitcrab_parse.py`). The offline
@@ -81,3 +133,11 @@ co-occurrence allomorphs and morphemes, reversed direction, wrong rule in a slot
 
 `tests/operations/test_fx09_hermitcrab_import_live.py` imports fpc grammars, projects both the
 result and the existing witness with hc-project and compares.
+`tests/operations/test_fx10_affix_process_live.py` imports the fpc grammars that carry affix
+processes, reads each process back from the saved project with `GetAffixProcess` (counts of input
+parts and output actions against the grammar.xml) and runs the slice comparison.
+
+`python tools/hc_import_survey.py --no-witness` surveys the fpc grammars that have no witness:
+each is imported, then loaded with HCLoader (status `imported` = 0 diagnostics, process subrules
+equal to grammar.xml; `loaddiag`, `differ`, `refused`, `failed`). These are the candidates for new
+witnesses.
