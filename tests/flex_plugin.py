@@ -73,65 +73,70 @@ def initialize_flex_for_tests():
     print("[INFO] [SESSION FIXTURE] Initializing FieldWorks for tests...")
     print("[INFO] Attempting full FLEx initialization (may fail in non-GUI environments)...")
     try:
-        # Step 1: Set up Windows registry access and FW paths
-        import clr
-        from System import Environment
-        from Microsoft.Win32 import Registry
+        # Steps 1-3 are the Windows FieldWorks bootstrap (registry, FwUtils, ICU).
+        # On Linux the same work is done by FLExInitialize() below, which
+        # starts CoreCLR and loads the net8 LCM from FLEXICON_LCM_DIR; an
+        # `import clr` here would run before CoreCLR is selected.
+        if sys.platform == "win32":
+            # Step 1: Set up Windows registry access and FW paths
+            import clr
+            from System import Environment
+            from Microsoft.Win32 import Registry
 
-        # Get FieldWorks installation path from registry
-        RegKey = r"SOFTWARE\SIL\FieldWorks\9"
-        try:
-            rKey = Registry.LocalMachine.OpenSubKey(RegKey)
-            if rKey is None:
-                rKey = Registry.CurrentUser.OpenSubKey(RegKey)
+            # Get FieldWorks installation path from registry
+            RegKey = r"SOFTWARE\SIL\FieldWorks\9"
+            try:
+                rKey = Registry.LocalMachine.OpenSubKey(RegKey)
+                if rKey is None:
+                    rKey = Registry.CurrentUser.OpenSubKey(RegKey)
 
-            if rKey:
-                fw_code_dir = rKey.GetValue("RootCodeDir")
-                if fw_code_dir and os.path.exists(os.path.join(fw_code_dir, "FieldWorks.exe")):
-                    sys.path.append(fw_code_dir)
-                    print(f"[OK] FieldWorks path added: {fw_code_dir}")
-        except Exception as e:
-            print(f"[WARN] Could not read registry: {e}")
+                if rKey:
+                    fw_code_dir = rKey.GetValue("RootCodeDir")
+                    if fw_code_dir and os.path.exists(os.path.join(fw_code_dir, "FieldWorks.exe")):
+                        sys.path.append(fw_code_dir)
+                        print(f"[OK] FieldWorks path added: {fw_code_dir}")
+            except Exception as e:
+                print(f"[WARN] Could not read registry: {e}")
 
-        # Step 2: Load SIL assemblies
-        print("[INFO] Loading SIL assemblies...")
-        clr.AddReference("FwUtils")
-        clr.AddReference("SIL.WritingSystems")
-        clr.AddReference("SIL.LCModel")
-        print("[OK] SIL assemblies loaded")
+            # Step 2: Load SIL assemblies
+            print("[INFO] Loading SIL assemblies...")
+            clr.AddReference("FwUtils")
+            clr.AddReference("SIL.WritingSystems")
+            clr.AddReference("SIL.LCModel")
+            print("[OK] SIL assemblies loaded")
 
-        # Step 3: Initialize FLEx services
-        print("[INFO] Initializing FLEx services...")
-        from SIL.FieldWorks.Common.FwUtils import FwRegistryHelper, FwUtils
+            # Step 3: Initialize FLEx services
+            print("[INFO] Initializing FLEx services...")
+            from SIL.FieldWorks.Common.FwUtils import FwRegistryHelper, FwUtils
 
-        FwRegistryHelper.Initialize()
-        # FwUtils.InitializeIcu() triggers a benign Win32 SEH during
-        # the native ICU bootstrap. Pytest enables faulthandler by
-        # default, which intercepts the SEH and prints a noisy
-        # "Windows fatal exception: access violation" stack to stderr
-        # before the call completes successfully. Temporarily disable
-        # faulthandler across the InitializeIcu call so the trace
-        # doesn't pollute test output. Re-enable immediately after.
-        # Tests are unaffected -- they ran fine before this change;
-        # the trace was cosmetic. (issue #35)
-        _faulthandler_was_enabled = faulthandler.is_enabled()
-        try:
-            if _faulthandler_was_enabled:
-                faulthandler.disable()
-            FwUtils.InitializeIcu()
-        finally:
-            if _faulthandler_was_enabled:
-                faulthandler.enable()
-        # issue #264: do NOT call Sldr.Initialize() here. This used to be a
-        # bare, unguarded call, and since FLExInitialize() (ten lines below)
-        # already calls Sldr.Initialize(True) guarded by an IsInitialized
-        # probe (issue #249), the bare call here made the offline suite's
-        # pass/fail count order-dependent: whichever module initialized SLDR
-        # first decided the outcome for hundreds of tests, and the second
-        # unguarded call threw System.InvalidOperationException. SLDR init
-        # is now owned solely by FLExInitialize()'s guarded path -- nothing
-        # else in the test tree should call Sldr.Initialize directly.
-        print("[OK] FLEx services initialized")
+            FwRegistryHelper.Initialize()
+            # FwUtils.InitializeIcu() triggers a benign Win32 SEH during
+            # the native ICU bootstrap. Pytest enables faulthandler by
+            # default, which intercepts the SEH and prints a noisy
+            # "Windows fatal exception: access violation" stack to stderr
+            # before the call completes successfully. Temporarily disable
+            # faulthandler across the InitializeIcu call so the trace
+            # doesn't pollute test output. Re-enable immediately after.
+            # Tests are unaffected -- they ran fine before this change;
+            # the trace was cosmetic. (issue #35)
+            _faulthandler_was_enabled = faulthandler.is_enabled()
+            try:
+                if _faulthandler_was_enabled:
+                    faulthandler.disable()
+                FwUtils.InitializeIcu()
+            finally:
+                if _faulthandler_was_enabled:
+                    faulthandler.enable()
+            # issue #264: do NOT call Sldr.Initialize() here. This used to be a
+            # bare, unguarded call, and since FLExInitialize() (ten lines below)
+            # already calls Sldr.Initialize(True) guarded by an IsInitialized
+            # probe (issue #249), the bare call here made the offline suite's
+            # pass/fail count order-dependent: whichever module initialized SLDR
+            # first decided the outcome for hundreds of tests, and the second
+            # unguarded call threw System.InvalidOperationException. SLDR init
+            # is now owned solely by FLExInitialize()'s guarded path -- nothing
+            # else in the test tree should call Sldr.Initialize directly.
+            print("[OK] FLEx services initialized")
 
         # Step 4: Initialize FLEx using FLExInitialize()
         print("[INFO] Running FLExInitialize()...")
