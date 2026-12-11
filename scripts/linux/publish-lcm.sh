@@ -38,10 +38,11 @@ repo="$(cd "$here/../.." && pwd)"
 
 [ $# -ge 1 ] || die "usage: $0 OUT_DIR [--icu-dir DIR | --icu-deb FILE | --icu-download]"
 out="$1"; shift
-icu_mode=""; icu_arg=""
+icu_mode=""; icu_arg=""; icu_license=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --icu-dir) icu_mode=dir; icu_arg="${2:-}"; shift 2 ;;
+    --icu-license) icu_license="${2:-}"; shift 2 ;;
     --icu-deb) icu_mode=deb; icu_arg="${2:-}"; shift 2 ;;
     --icu-download) icu_mode=download; shift ;;
     *) die "unknown argument: $1" ;;
@@ -64,19 +65,28 @@ case "$icu_mode" in
     command -v dpkg-deb >/dev/null || die "dpkg-deb not found (needed to unpack the libicu70-fw deb). Fix: apt install dpkg, or use --icu-dir."
     if [ "$icu_mode" = download ]; then
       command -v curl >/dev/null || die "curl not found (needed for --icu-download)."
-      icu_arg="$work/libicu70-fw.deb"
-      curl -fsSL "$ICU_DEB_URL" -o "$icu_arg" || die "could not download $ICU_DEB_URL. Fix: download it by hand and use --icu-deb FILE."
-      echo "$ICU_DEB_SHA256  $icu_arg" | sha256sum -c --quiet - || die "sha256 mismatch for the downloaded libicu70-fw deb (expected $ICU_DEB_SHA256)."
+      # The deb is cached by sha256 (CI caches this directory too).
+      cache="${XDG_CACHE_HOME:-$HOME/.cache}/flexicon"
+      icu_arg="$cache/libicu70-fw-$ICU_DEB_SHA256.deb"
+      if ! { [ -f "$icu_arg" ] && echo "$ICU_DEB_SHA256  $icu_arg" | sha256sum -c --quiet - 2>/dev/null; }; then
+        mkdir -p "$cache"
+        curl -fsSL "$ICU_DEB_URL" -o "$icu_arg.part" || die "could not download $ICU_DEB_URL. Fix: download it by hand and use --icu-deb FILE."
+        echo "$ICU_DEB_SHA256  $icu_arg.part" | sha256sum -c --quiet - || { rm -f "$icu_arg.part"; die "sha256 mismatch for the downloaded libicu70-fw deb (expected $ICU_DEB_SHA256)."; }
+        mv "$icu_arg.part" "$icu_arg"
+      fi
     fi
     [ -f "$icu_arg" ] || die "--icu-deb '$icu_arg' is not a file."
     dpkg-deb -x "$icu_arg" "$work/icu-deb"
     icu_src="$(dirname "$(find "$work/icu-deb" -name 'libicuuc.so.70' -print -quit)")"
     [ -n "$icu_src" ] && [ -d "$icu_src" ] || die "libicuuc.so.70 not found inside the deb '$icu_arg'."
+    icu_license="$work/icu-deb/usr/share/doc/libicu70-fw/copyright"
     ;;
 esac
 for l in $ICU_LIBS; do
   [ -f "$icu_src/$l" ] || die "SIL ICU 70 is incomplete: $icu_src/$l is missing. Fix: use SIL's libicu70-fw build (not a distro ICU)."
 done
+
+[ -f "$icu_license" ] || die "no ICU licence text. The ICU/Unicode licence must ship with the libraries. Fix: pass --icu-license FILE (the libicu70-fw 'copyright' file), or use --icu-deb / --icu-download, which include it."
 
 # --- Generate the C# helper from headless_ui.py ------------------------------
 build="$work/build"; mkdir -p "$build"
@@ -114,6 +124,25 @@ icudata="$pkgs/sil.lcmodel.core/$LCM_CORE_VERSION/contentFiles/IcuData"
 [ -d "$icudata" ] || die "IcuData not found at $icudata. Fix: re-run restore so SIL.LCModel.Core $LCM_CORE_VERSION is in the NuGet cache."
 rm -rf "$out/IcuData"; cp -r "$icudata" "$out/IcuData"
 [ -f "$out/IcuData/icudt70l/nfc_fw.nrm" ] || die "IcuData copied but icudt70l/nfc_fw.nrm is missing."
+
+# Licence texts for what is redistributed here (see docs/LINUX.md, Licences)
+lic="$out/LICENSES"; rm -rf "$lic"; mkdir -p "$lic"
+cp "$icu_license" "$lic/ICU-libicu70-fw-copyright.txt"
+cp "$repo/LICENSE.txt" "$lic/flexicon-LGPL-2.1.txt"
+for pkg in sil.lcmodel sil.lcmodel.core sil.lcmodel.utils sil.writingsystems sil.core icu.net; do
+  for ns in "$pkgs/$pkg"/*/"$pkg.nuspec"; do
+    case "$ns" in *"$LCM_CORE_VERSION"*|*18.0.0-beta0043*|*3.0.2*) [ -f "$ns" ] && cp "$ns" "$lic/$pkg.nuspec" ;; esac
+  done
+  [ -f "$lic/$pkg.nuspec" ] || die "licence metadata (nuspec) for $pkg not found in the NuGet cache $pkgs."
+done
+cat > "$lic/README.txt" <<'TXT'
+Licences for the files in this directory.
+- libicu*.so.70, IcuData/: ICU, SIL's libicu70-fw build; ICU-libicu70-fw-copyright.txt (ICU and Unicode licences).
+- SIL.* assemblies and icu.net: the *.nuspec files record each package's declared licence
+  (the packages declare MIT; the upstream liblcm repository is LGPL-2.1; check
+  https://github.com/sillsdev/liblcm before redistributing).
+- flexicon itself: flexicon-LGPL-2.1.txt.
+TXT
 
 # Runtime config for pythonnet.load("coreclr", runtime_config=...)
 cat > "$out/flexicon.runtimeconfig.json" <<'JSON'
