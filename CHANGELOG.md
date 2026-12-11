@@ -36,6 +36,15 @@ Targets 4.14.0.
   `DeleteSubrule` refuses to remove a rule's last sub-rule. Verified live on
   Linux; Windows live run pending.
 
+- **`Strata.SetHCLayout`: several unordered strata for the HermitCrab parser.**
+  Writes the `HC/Strata` ParserParameters string the way FieldWorks' HCLoader
+  reads it (strata before Clitics, items moved by name, slotted rules in no
+  stratum) and raises a named `FP_StrataLayoutError` subclass for anything the
+  string cannot express. PAUSED: FieldWorks' HCLoader leaves moved items
+  with a null Stratum, so `SetHCLayout` refuses every layout with
+  `FP_StrataHCLoaderDefectError` until that is fixed. See
+  `docs/USAGE_STRATA_LAYOUT.md`.
+
 ### Changed
 
 - **`VariantOperations.Delete` raises when the reference is not in
