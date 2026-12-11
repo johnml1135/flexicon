@@ -27,7 +27,7 @@
 #         projection against its own grammar.xml it reports no process
 #         subrule and no difference (see the tests).
 #
-#   Platform: Python (no FieldWorks needed)
+#   Platform: Python (imports flexicon.importers.hermitcrab_parse for env_abbreviation)
 #
 #   Copyright 2026
 #
@@ -38,7 +38,11 @@ import difflib
 import sys
 import xml.etree.ElementTree as ET
 
-import hcxml_norm_diff as nd
+import os
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import hcxml_norm_diff as nd  # noqa: E402
 
 
 def _is_process(sub):
@@ -80,8 +84,30 @@ def slices(root):
     return out
 
 
-def load(path):
+def _as_loaded(root):
+    """Make a grammar.xml name its natural classes the way the imported project's
+    projection does, so the two key alike. Two facts, both of the import and the loader
+    and not of the grammar: (1) the importer writes each class's abbreviation with
+    env_abbreviation(name) ("_" is the environment separator in FieldWorks) and HCLoader
+    names a class by its abbreviation (HCLoader.cs 2874); (2) HCLoader always adds its own
+    featureless class "Any" before any other (HCLoader.cs 213), which is why an authored
+    class of that name is keyed "Any#2"."""
+    from flexicon.importers.hermitcrab_parse import env_abbreviation
+    ncs = root.find(".//NaturalClasses")
+    if ncs is None:
+        ncs = ET.SubElement(root.find("Language"), "NaturalClasses")
+    for nc in ncs:
+        n = nc.find("Name")
+        n.text = env_abbreviation((n.text or "").strip())
+    own = ET.Element("FeatureNaturalClass", {"id": "hcloaderAny"})
+    ET.SubElement(own, "Name").text = "Any"
+    ncs.insert(0, own)
+
+
+def load(path, grammar=False):
     root = ET.parse(path).getroot()
+    if grammar:
+        _as_loaded(root)
     nd.canon_tree(root)            # normalises in place (ids and references to content keys)
     return root
 
@@ -89,7 +115,7 @@ def load(path):
 def diff(grammar_xml, projection_xml):
     """Unified diff lines between the grammar's and the projection's process subrules
     (empty when they hold the same multiset)."""
-    want = sorted(slices(load(grammar_xml)))
+    want = sorted(slices(load(grammar_xml, True)))
     got = sorted(slices(load(projection_xml)))
     if want == got:
         return []
@@ -99,7 +125,7 @@ def diff(grammar_xml, projection_xml):
 
 
 def count(grammar_xml):
-    return len(slices(load(grammar_xml)))
+    return len(slices(load(grammar_xml, True)))
 
 
 if __name__ == "__main__":
