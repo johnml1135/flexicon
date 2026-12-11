@@ -6,7 +6,9 @@
 #         flexicon.importers.hermitcrab (CLI, so each run is isolated),
 #         project the new project and the witness with hc-project, and compare
 #         with tools/hcxml_norm_diff.py. Prints a markdown table and the
-#         counts identical / differ / refused / failed.
+#         counts identical / differ / refused / failed. With --no-witness it
+#         surveys the grammars that have NO witness: import, then load the
+#         result with HCLoader (no comparison is possible).
 #
 #         Needs FieldWorks (FLEXICON_LCM_DIR on Linux), a built fpc
 #         tools/hc-project (HC_PROJECT_DLL) and an fpc checkout (FPC_DIR).
@@ -28,19 +30,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hcxml_norm_diff  # noqa: E402
 
 
-def grammars(fpc_dir):
-    """Relative paths of every grammar directory holding grammar.xml and a witness."""
+def grammars(fpc_dir, witnessed=True):
+    """Relative paths of the grammar directories holding grammar.xml: those with a
+    FieldWorks witness (default) or, with ``witnessed=False``, those without one."""
     out = []
     for dirpath, _dirs, files in os.walk(fpc_dir):
-        if os.path.basename(dirpath) == "fieldworks" and "project.fwdata" in files:
-            gdir = os.path.dirname(dirpath)
-            if os.path.exists(os.path.join(gdir, "grammar.xml")):
-                out.append(os.path.relpath(gdir, fpc_dir))
+        if "grammar.xml" not in files:
+            continue
+        has = os.path.exists(os.path.join(dirpath, "fieldworks", "project.fwdata"))
+        if has == witnessed:
+            out.append(os.path.relpath(dirpath, fpc_dir))
     return sorted(out)
 
 
 def project_with_hc(hc_dll, fwdata, out_xml):
-    """Project a .fwdata with hc-project, on a copy (it writes lock files)."""
+    """Project a .fwdata with hc-project, on a copy (it writes lock files). Returns the
+    tool's ``OK ... diagnostics=N`` line (loader diagnostics are items HCLoader dropped)."""
     tmp = tempfile.mkdtemp()
     try:
         dst = os.path.join(tmp, "p")
@@ -51,6 +56,7 @@ def project_with_hc(hc_dll, fwdata, out_xml):
              out_xml, "--name", "x"], capture_output=True, text=True, env=env)
         if r.returncode != 0:
             raise RuntimeError(r.stdout + r.stderr)
+        return r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -83,12 +89,41 @@ def survey_one(fpc_dir, hc_dll, rel, work):
     return "identical", ""
 
 
+def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
+    """A grammar with no witness has nothing to compare with: import it, then let
+    hc-project load the result with HCLoader. Returns (status, detail): imported (HCLoader
+    loaded it with 0 diagnostics) | loaddiag (loaded but HCLoader dropped items) |
+    refused | failed."""
+    gdir = os.path.join(fpc_dir, rel)
+    name = rel.replace("/", "_").replace("-", "")[-40:]
+    projects = os.path.join(work, "Projects")
+    r = subprocess.run(
+        [sys.executable, "-m", "flexicon.importers.hermitcrab",
+         os.path.join(gdir, "grammar.xml"), projects, "--name", name],
+        capture_output=True, text=True, env=dict(os.environ, FLEXICON_PROJECTS_DIR=projects))
+    if r.returncode == 7:
+        return "refused", r.stderr.strip().splitlines()[0].replace("REFUSED ", "")
+    if r.returncode != 0:
+        return "failed", (r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1]
+    try:
+        line = project_with_hc(hc_dll, os.path.join(projects, name, name + ".fwdata"),
+                               os.path.join(work, name + "-ours.xml"))
+    except Exception as e:  # noqa: BLE001
+        return "failed", "hc-project: %s" % str(e).strip().splitlines()[0]
+    shutil.rmtree(os.path.join(projects, name), ignore_errors=True)
+    diag = line.rsplit("diagnostics=", 1)[-1].split()[0] if "diagnostics=" in line else "?"
+    return ("imported", "") if diag == "0" else ("loaddiag", "diagnostics=%s" % diag)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--fpc-dir", default=os.environ.get("FPC_DIR"))
     ap.add_argument("--hc-dll", default=os.environ.get("HC_PROJECT_DLL"))
     ap.add_argument("--only", help="only grammars whose path contains this text")
     ap.add_argument("--keep", action="store_true", help="keep the work folder")
+    ap.add_argument("--no-witness", action="store_true",
+                    help="survey the grammars WITHOUT a witness instead: import and load with "
+                         "HCLoader (no comparison is possible)")
     a = ap.parse_args(argv)
     if not a.fpc_dir or not os.path.isdir(a.fpc_dir):
         print("set --fpc-dir / FPC_DIR to a fieldworks-parser-conformance checkout", file=sys.stderr)
@@ -99,13 +134,14 @@ def main(argv=None):
         return 1
     work = tempfile.mkdtemp(prefix="hcsurvey-")
     os.makedirs(os.path.join(work, "Projects"))
-    counts = {"identical": 0, "differ": 0, "refused": 0, "failed": 0}
+    counts = {"identical": 0, "differ": 0, "refused": 0, "failed": 0, "imported": 0, "loaddiag": 0}
     rows = []
     try:
-        for rel in grammars(a.fpc_dir):
+        for rel in grammars(a.fpc_dir, witnessed=not a.no_witness):
             if a.only and a.only not in rel:
                 continue
-            status, detail = survey_one(a.fpc_dir, a.hc_dll, rel, work)
+            one = survey_unwitnessed if a.no_witness else survey_one
+            status, detail = one(a.fpc_dir, a.hc_dll, rel, work)
             counts[status] += 1
             rows.append((rel, status, detail))
             print("| %s | %s | %s |" % (rel, status, detail.replace("|", "/")), flush=True)
@@ -114,6 +150,12 @@ def main(argv=None):
             print("work folder kept: %s" % work)
         else:
             shutil.rmtree(work, ignore_errors=True)
+    if a.no_witness:
+        print("\nTotal %d without a witness: imported %d (loaded by HCLoader, 0 diagnostics), "
+              "loaddiag %d, refused %d, failed %d" % (
+                  len(rows), counts["imported"], counts["loaddiag"], counts["refused"],
+                  counts["failed"]))
+        return 0 if not counts["failed"] else 3
     print("\nTotal %d: identical %d, differ %d, refused %d, failed %d" % (
         len(rows), counts["identical"], counts["differ"], counts["refused"], counts["failed"]))
     return 0 if not counts["differ"] and not counts["failed"] else 3
