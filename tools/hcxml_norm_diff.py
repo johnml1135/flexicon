@@ -131,6 +131,8 @@ class _Keys:
             return "cfeat:" + _text(el, "Name"), None
         if t == "Symbol":
             return "sym:%s.%s" % (_text(self.parent[par], "Name"), (el.text or "").strip()), None
+        if t == "StemName":
+            return "sn:" + _text(el, "Name"), None
         if t == "MorphologicalPhonologicalRuleFeature":
             return "mpr:" + (el.text or "").strip(), None
         if t in ("FeatureNaturalClass", "SegmentNaturalClass"):

@@ -95,6 +95,9 @@ class _Importer:
         self.seg = {}
         self.nc = {}
         self.mpr = {}
+        self.hfeat = {}      # head feature id -> IFsFeatDefn (MsFeatureSystemOA)
+        self.hsym = {}       # head symbol id -> IFsSymFeatVal
+        self.stem_name = {}  # stem name id -> IMoStemName
         self.msa = {}        # morpheme id (entry / rule) -> MSA
         self.allo = {}       # allomorph / subrule id -> IMoForm
         self.slots = {}      # rule id -> [slot objects]
@@ -124,6 +127,39 @@ class _Importer:
             feat = self.p.InflectionFeatures.ExceptionFeatureCreate(text)
             self.mpr[ident] = feat
             self.note(ident, feat, "ProdRestrict")
+
+    # --------------------------------------------------- head features, stem names
+    def build_head_features(self):
+        """The syntactic feature system: HCLoader loads every feature of
+        MsFeatureSystemOA (cs 2699-2713), named by its abbreviation."""
+        feats = self.p.InflectionFeatures
+        for f in self.m.head_features:
+            if f.complex:
+                feat = feats.Create(f.name, f.name, type="complex")
+                self.note(f.id, feat, "FsComplexFeature")
+            else:
+                feat = feats.Create(f.name, f.name)
+                self.note(f.id, feat, "FsClosedFeature(head)")
+                for sid, text in f.symbols:
+                    val = feats.CreateValue(feat, text, text)
+                    self.hsym[sid] = val
+                    self.note(sid, val, "FsSymFeatVal(head)")
+            self.hfeat[f.id] = feat
+
+    def head_spec(self, fs):
+        """A parsed head feature structure as the ``{feature guid: value guid | nested}``
+        spec the MSA, allomorph and stem name setters take."""
+        return {str(self.hfeat[fid].Guid):
+                (str(self.hsym[v].Guid) if isinstance(v, str) else self.head_spec(v))
+                for fid, v in fs}
+
+    def build_stem_names(self):
+        for sn in self.m.stem_names:
+            obj = self.p.POS.CreateStemName(
+                self.pos[sn.pos_id], sn.name, sn.name,
+                regions=[self.head_spec(r) for r in sn.regions])
+            self.stem_name[sn.id] = obj
+            self.note(sn.id, obj, "MoStemName")
 
     def build_phonemes(self):
         self.p.Phonemes.EnsurePhonemeSet()
@@ -223,6 +259,12 @@ class _Importer:
         self.counts["PhEnvironment"] = self.counts.get("PhEnvironment", 0) + 1
         return e
 
+    def required_head(self, form, s):
+        """A subrule's RequiredHeadFeatures: the affix allomorph's MsEnvFeaturesOA
+        (HCLoader.cs 1173-1177)."""
+        if s.required_head:
+            self.p.Allomorphs.SetRequiredFeatures(form, self.head_spec(s.required_head))
+
     def attach_envs(self, form, envs):
         for env in envs:
             self.p.Allomorphs.AddPhoneEnv(form, self.environment(env))
@@ -310,6 +352,7 @@ class _Importer:
                 msa = self.p.MSA.CreateInflAff(sense, pos, self.slots.get(rule.id))
             for mid in subs[0].required_mpr:
                 self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "from")
+            self.rule_head_features(rule, msa)
             self.msa[rule.id] = msa
             if rule.is_process:
                 if last.process is not None:
@@ -319,6 +362,7 @@ class _Importer:
                     self.p.Allomorphs.SetForm(entry.LexemeFormOA, rule.name or rule.id)
                 else:
                     self.attach_envs(entry.LexemeFormOA, last.environments)
+                    self.required_head(entry.LexemeFormOA, last)
                     self.allo[last.id] = entry.LexemeFormOA
                     self.note(last.id, entry.LexemeFormOA, "MoAffixAllomorph")
                 for s in subs[:-1]:
@@ -337,9 +381,25 @@ class _Importer:
                     form = self.p.Allomorphs.Create(entry, forms[i], kind)
                     self.note(s.id, form, "MoAffixAllomorph")
                 self.attach_envs(form, s.environments)
+                self.required_head(form, s)
                 self.allo[s.id] = form
             self.note(rule.id, entry, "LexEntry")
             self.note(subs[-1].id, lexeme, "MoAffixAllomorph")
+
+    def rule_head_features(self, rule, msa):
+        """RequiredHeadFeatures / OutputHeadFeatures / requiredStemName of a rule, in the
+        field HCLoader reads: a derivational affix's FromMsFeaturesOA, ToMsFeaturesOA and
+        FromStemNameRA (cs 982-993, 1009-1011); an inflectional affix's InflFeatsOA, read
+        as the required structure (cs 1034-1040)."""
+        if rule.derivational:
+            if rule.required_head:
+                self.p.MSA.SetDerivFromFeatures(msa, self.head_spec(rule.required_head))
+            if rule.output_head:
+                self.p.MSA.SetDerivToFeatures(msa, self.head_spec(rule.output_head))
+            if rule.required_stem_name is not None:
+                self.p.MSA.SetDerivFromStemName(msa, self.stem_name[rule.required_stem_name])
+        elif rule.required_head:
+            self.p.MSA.SetInflAffFeatures(msa, self.head_spec(rule.required_head))
 
     def add_process_form(self, entry, s):
         """One subrule of a process rule as an alternate form of ``entry``."""
@@ -347,6 +407,7 @@ class _Importer:
             form = self.p.Allomorphs.Create(
                 entry, affix_form(s.shape, s.prefix), "prefix" if s.prefix else "suffix")
             self.attach_envs(form, s.environments)
+            self.required_head(form, s)
             self.note(s.id, form, "MoAffixAllomorph")
             return form
         parts, actions = self.process_spec(s.process)
@@ -364,16 +425,25 @@ class _Importer:
             msa = self.p.MSA.CreateStem(sense, self.pos.get(e.pos_id))
             for mid in e.mpr_ids:
                 self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "from")
+            if e.assigned_head:
+                self.p.MSA.SetStemFeatures(msa, self.head_spec(e.assigned_head))
             self.msa[e.id] = msa
             for a in e.allomorphs[:-1]:
                 form = self.p.Allomorphs.Create(entry, a.shape, "stem")
                 self.attach_envs(form, a.environments)
+                self.stem_name_of(form, a)
                 self.allo[a.id] = form
                 self.note(a.id, form, "MoStemAllomorph")
             self.attach_envs(entry.LexemeFormOA, last.environments)
+            self.stem_name_of(entry.LexemeFormOA, last)
             self.allo[last.id] = entry.LexemeFormOA
             self.note(last.id, entry.LexemeFormOA, "MoStemAllomorph")
             self.note(e.id, entry, "LexEntry")
+
+    def stem_name_of(self, form, a):
+        """An allomorph's stemName: IMoStemAllomorph.StemNameRA (HCLoader.cs 880-882)."""
+        if a.stem_name is not None:
+            self.p.Allomorphs.SetStemName(form, self.stem_name[a.stem_name])
 
     def build_cooccurrence(self):
         for i, c in enumerate(self.m.morpheme_co):
@@ -393,6 +463,8 @@ class _Importer:
 
     def run(self):
         self.build_pos_and_features()
+        self.build_head_features()
+        self.build_stem_names()
         self.build_phonemes()
         self.build_phon_rules()
         self.build_templates()
