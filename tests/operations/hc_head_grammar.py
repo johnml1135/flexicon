@@ -63,6 +63,10 @@ def with_head(extra=None):
     entry = root.find(".//LexicalEntry[@id='eRoot']")
     entry.insert(1, ET.fromstring("<AssignedHeadFeatures>%s</AssignedHeadFeatures>" % fv("hfNum", "hsPl")))
     entry.find(".//Allomorph[@id='aR2']").set("stemName", "snPl")
+    # the rich grammar's own affix shapes use segments it does not declare; a live import
+    # needs shapes HCLoader can segment (it declares only p, b, a)
+    root.find(".//MorphologicalSubrule[@id='subPre']//PhoneticShape").text = "pa+"
+    root.find(".//MorphologicalSubrule[@id='subSuf']//PhoneticShape").text = "+ab"
     if extra:
         extra(root)
     return root
