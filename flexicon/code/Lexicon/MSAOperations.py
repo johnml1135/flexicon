@@ -1614,7 +1614,7 @@ class MSAOperations(BaseOperations):
         msa = self._Resolve(msa_or_hvo, "MoMorphSynAnalysis")
         if getattr(msa, "ClassName", None) != "MoDerivAffMsa":
             return None
-        return IMoDerivAffMsa(msa).FromStemNameRA
+        return concrete(msa).FromStemNameRA
 
     @OperationsMethod
     def SetDerivFromStemName(self, msa_or_hvo, stem_name_or_hvo_or_None):
@@ -1637,7 +1637,7 @@ class MSAOperations(BaseOperations):
                 "SetDerivFromStemName requires a MoDerivAffMsa; got "
                 f"{getattr(msa, 'ClassName', None)!r}."
             )
-        deriv = IMoDerivAffMsa(msa)
+        deriv = concrete(msa)
         target = self._Resolve(
             stem_name_or_hvo_or_None, "MoStemName", allow_none=True
         )

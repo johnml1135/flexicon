@@ -1133,9 +1133,10 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
                 # LCM seeds a new stem name with one empty region (as the
                 # FLEx UI expects); drop it so the regions are exactly the
                 # ones the caller asked for.
+                seeded_regions = self._Members(stem_name, "RegionsOC")
                 for seeded in list(stem_name.RegionsOC):
                     if seeded.IsEmpty:
-                        stem_name.RegionsOC.Remove(seeded)
+                        seeded_regions.remove(seeded)
             for spec in regions:
                 self.__NewRegion(stem_name, spec)
             return stem_name
@@ -1203,8 +1204,10 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
         if owner is None or getattr(owner, "ClassName", None) != "PartOfSpeech":
             raise FP_ParameterError("Stem name has no owning part of speech")
         pos = self._Resolve(owner, "PartOfSpeech")
+        members = self._Members(pos, "StemNamesOC")
+        member = members.require(stem_name)
         with self._TransactionCM("Delete stem name"):
-            pos.StemNamesOC.Remove(stem_name)
+            members.remove(member)
 
     @OperationsMethod
     def GetStemNameRegions(self, stem_name_or_hvo):
@@ -1267,8 +1270,10 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
             raise FP_ParameterError(
                 f"index {index!r} out of range (0..{len(regions) - 1})"
             )
+        members = self._Members(stem_name, "RegionsOC")
+        member = members.require(regions[index])
         with self._TransactionCM("Remove stem name region"):
-            stem_name.RegionsOC.Remove(regions[index])
+            members.remove(member)
 
     @OperationsMethod
     def SetStemNameRegions(self, stem_name_or_hvo, specs):
@@ -1285,8 +1290,9 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
         for spec in specs:
             self._ValidatePublicFeatStrucSpec(spec, "SetStemNameRegions")
         with self._TransactionCM("Set stem name regions"):
+            members = self._Members(stem_name, "RegionsOC")
             for region in list(stem_name.RegionsOC):
-                stem_name.RegionsOC.Remove(region)
+                members.remove(region)
             for spec in specs:
                 self.__NewRegion(stem_name, spec)
 
@@ -1298,14 +1304,15 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
         cv_factory = self.project.project.ServiceLocator.GetService(
             IFsClosedValueFactory
         )
-        region = factory.Create()
-        stem_name.RegionsOC.Add(region)
-        struct = self._CastFsFeatStruc(region)
-        self._ApplyFeatureStrucSpecMap(
-            struct, feat_struc_spec_to_c4(spec), "raise",
-            f"stem name region ({stem_name.Guid})", cv_factory,
-        )
-        return struct
+        with self._TransactionCM("Create stem name region"):
+            region = factory.Create()
+            stem_name.RegionsOC.Add(region)
+            struct = self._CastFsFeatStruc(region)
+            self._ApplyFeatureStrucSpecMap(
+                struct, feat_struc_spec_to_c4(spec), "raise",
+                f"stem name region ({stem_name.Guid})", cv_factory,
+            )
+            return struct
 
     @OperationsMethod
     def GetDefaultInflectionClass(self, pos_or_hvo):
