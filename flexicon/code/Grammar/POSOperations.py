@@ -1079,8 +1079,11 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
             regions (list of dict, optional): ``MakeFeatStruc``-shaped
                 specs (``{feature_guid: value_guid}``), one new region each.
                 When given, LCM's seeded empty region is removed so the
-                stem name has exactly these. When omitted, the seeded empty
-                region stays (HCLoader ignores empty regions).
+                stem name has exactly these; ``[]`` therefore means exactly
+                none. When omitted (None), the seeded empty region stays
+                (HCLoader ignores empty regions, and so drops a stem name
+                that has no non-empty region). ``GetStemNameRegions`` on
+                such a stem name returns ``[{}]``.
 
         Returns:
             IMoStemName: The new stem name, attached to
@@ -1110,6 +1113,7 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
         if not str(name).strip():
             raise FP_ParameterError("Name cannot be empty")
         pos = self._Resolve(pos_or_hvo, "PartOfSpeech")
+        regions_given = regions is not None
         regions = list(regions or [])
         for spec in regions:
             self._ValidatePublicFeatStrucSpec(spec, "CreateStemName")
@@ -1129,7 +1133,7 @@ class POSOperations(BaseOperations, CatalogBackedMixin):
                 stem_name.Abbreviation.set_String(
                     wsHandle, TsStringUtils.MakeString(abbreviation, wsHandle)
                 )
-            if regions:
+            if regions_given:
                 # LCM seeds a new stem name with one empty region (as the
                 # FLEx UI expects); drop it so the regions are exactly the
                 # ones the caller asked for.
