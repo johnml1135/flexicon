@@ -30,6 +30,21 @@ Targets 4.14.0.
   (a mis-wired natural class, MPR feature, allomorph, morpheme or slot rule is a diff; an unresolved
   reference is an error) and `tools/hc_import_survey.py` reproduces the import-versus-witness survey
   over the fpc grammars.
+- **HermitCrab import: affix processes.** `ImportHermitCrabGrammar` now imports a morphological
+  subrule with several input parts or a richer output (any/context/sequence/iterated parts; copy,
+  modify, insert-text and insert-class actions; the reduplication hint) as an `IMoAffixProcess`
+  allomorph authored through `AllomorphOperations.CreateAffixProcess`. Refused by element path,
+  because HCLoader would drop or misread them: a `RequiredEnvironments` on a process, a bad
+  `redupMorphType`, a copy or modify index naming no part, duplicate part ids, a one-part
+  one-action process (HCLoader does not load it), an inserted shape with more than one
+  segmentation, and the other constructs listed in `docs/HERMITCRAB_IMPORT.md`. Because no
+  affix-process grammar has a FieldWorks witness, `tools/hcxml_slice_diff.py` compares the process
+  slice of the imported project's HCLoader projection with grammar.xml (each process subrule keyed
+  by its rule and ordinal); it does not compare entries, glosses, slots, strata, `isActive`,
+  non-process subrules or environments (full list in the doc). `tools/hc_import_survey.py
+  --no-witness` surveys the grammars without a witness: 4 more fpc grammars import and load with
+  0 diagnostics (52 of 174 importable, was 48). Compound rules, head features and stem names are
+  not imported yet.
 - **Compound rule authoring.** `MorphRules.CreateCompoundRule` now creates the
   left, right and result MSAs HermitCrab's loader needs (it previously made a
   rule with no MSAs, which `HCLoader` cannot load) and takes `head_last`,
