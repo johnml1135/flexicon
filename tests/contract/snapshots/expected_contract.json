@@ -128,8 +128,10 @@
       "IMoAffixAllomorph",
       "IMoAffixAllomorphFactory",
       "IMoAffixForm",
+      "IMoAffixProcessFactory",
       "IMoAlloAdhocProhib",
       "IMoAlloAdhocProhibFactory",
+      "IMoCopyFromInputFactory",
       "IMoDerivAffMsa",
       "IMoDerivAffMsaFactory",
       "IMoEndoCompound",
@@ -145,6 +147,9 @@
       "IMoInflAffixTemplateFactory",
       "IMoInflClass",
       "IMoInflClassFactory",
+      "IMoInsertNCFactory",
+      "IMoInsertPhonesFactory",
+      "IMoModifyFromInputFactory",
       "IMoMorphAdhocProhib",
       "IMoMorphAdhocProhibFactory",
       "IMoMorphDataFactory",
@@ -195,6 +200,7 @@
       "IPhSimpleContextNCFactory",
       "IPhSimpleContextSeg",
       "IPhSimpleContextSegFactory",
+      "IPhVariableFactory",
       "IProjectIdentifier",
       "IReversalIndex",
       "IReversalIndexEntry",
@@ -677,7 +683,9 @@
     "ILexSenseFactory",
     "IMoAdhocProhibGrFactory",
     "IMoAffixAllomorphFactory",
+    "IMoAffixProcessFactory",
     "IMoAlloAdhocProhibFactory",
+    "IMoCopyFromInputFactory",
     "IMoDerivAffMsaFactory",
     "IMoEndoCompoundFactory",
     "IMoExoCompoundFactory",
@@ -685,6 +693,9 @@
     "IMoInflAffixSlotFactory",
     "IMoInflAffixTemplateFactory",
     "IMoInflClassFactory",
+    "IMoInsertNCFactory",
+    "IMoInsertPhonesFactory",
+    "IMoModifyFromInputFactory",
     "IMoMorphAdhocProhibFactory",
     "IMoMorphDataFactory",
     "IMoStemAllomorphFactory",
@@ -712,6 +723,7 @@
     "IPhSimpleContextBdryFactory",
     "IPhSimpleContextNCFactory",
     "IPhSimpleContextSegFactory",
+    "IPhVariableFactory",
     "IReversalIndexEntryFactory",
     "IReversalIndexFactory",
     "IRnGenericRecFactory",
@@ -1470,12 +1482,15 @@
     "code/Grammar/MorphRuleOperations.py": {
       "imports": {
         "SIL.LCModel": [
+          "ILexEntryFactory",
           "IMoAdhocProhibGrFactory",
+          "IMoAffixAllomorphFactory",
           "IMoAlloAdhocProhibFactory",
           "IMoEndoCompoundFactory",
           "IMoExoCompoundFactory",
           "IMoInflAffixTemplateFactory",
           "IMoMorphAdhocProhibFactory",
+          "IMoStemMsaFactory",
           "IPartOfSpeech",
           "IPartOfSpeech"
         ],
@@ -1747,12 +1762,24 @@
           "IMoAffixAllomorphFactory",
           "IMoAffixAllomorphFactory",
           "IMoAffixForm",
+          "IMoAffixProcessFactory",
+          "IMoCopyFromInputFactory",
+          "IMoInsertNCFactory",
+          "IMoInsertPhonesFactory",
+          "IMoModifyFromInputFactory",
           "IMoStemAllomorph",
           "IMoStemAllomorph",
           "IMoStemAllomorphFactory",
           "IMoStemAllomorphFactory",
           "IPartOfSpeech",
           "IPhEnvironment",
+          "IPhIterationContextFactory",
+          "IPhSequenceContextFactory",
+          "IPhSimpleContextBdryFactory",
+          "IPhSimpleContextNCFactory",
+          "IPhSimpleContextSegFactory",
+          "IPhVariableFactory",
+          "LangProjectTags",
           "LexEntryTags",
           "PartOfSpeechTags"
         ],
@@ -1781,6 +1808,12 @@
         "PartOfSpeechTags": {
           "properties": [
             "kClassId"
+          ],
+          "methods": []
+        },
+        "LangProjectTags": {
+          "properties": [
+            "kguidPhRuleWordBdry"
           ],
           "methods": []
         }
@@ -3344,9 +3377,9 @@
   },
   "summary": {
     "total_files_with_lcm_deps": 87,
-    "total_unique_imports": 282,
+    "total_unique_imports": 288,
     "total_modules": 14,
-    "total_factories": 93,
+    "total_factories": 99,
     "total_repositories": 18,
     "total_interfaces": 111,
     "total_classes": 60,
