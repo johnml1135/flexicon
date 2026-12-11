@@ -1,7 +1,7 @@
 #
 #   test_fx04_multi_subrule_live.py
 #
-#   Live verification (target_sandbox: a tempdir copy, nothing leaks) of
+#   Live verification (a throwaway blank project in a tempdir, nothing leaks) of
 #   phonological rules with several sub-rules: AddSubrule, WireRule
 #   (rhs_index), SetSubruleConstraints, MoveSubrule, DeleteSubrule,
 #   GetOrCreateRuleFeature. Every assertion re-queries the LCM by GUID.
@@ -17,6 +17,35 @@ import pytest
 pytestmark = pytest.mark.requires_live_project
 
 TEST_PREFIX = "TEST_FX04_"
+
+
+@pytest.fixture
+def blank_sandbox():
+    """Yield an open, write-enabled project on a fresh blank tempdir project.
+
+    Needs no Target .fwbackup (gitignored, absent on fresh checkouts); same
+    write mode as target_sandbox (undoable=False).
+    """
+    import shutil
+    import tempfile
+
+    import flexicon
+    from flexicon import FLExProject
+    from tests.operations.test_fx01_transaction_phoneme_live import _create_blank_project
+
+    flexicon.FLExInitialize()
+    root = tempfile.mkdtemp(prefix="fx04_scratch_")
+    project = FLExProject()
+    try:
+        path = _create_blank_project(root, "Fx04Scratch")
+        project.OpenProject(path, writeEnabled=True, undoable=False)
+        yield project
+    finally:
+        try:
+            project.CloseProject()
+        except Exception:
+            pass
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def _reload(proj, guid):
@@ -42,10 +71,10 @@ def _first_guid(ctx):
 
 class TestMultiSubruleLive:
     @pytest.mark.live_phase("PhonologicalRule", "write")
-    def test_three_subrules_round_trip_reorder_delete(self, target_sandbox):
+    def test_three_subrules_round_trip_reorder_delete(self, blank_sandbox):
         from flexicon.code.Shared.rule_patterns import NC
 
-        proj = target_sandbox
+        proj = blank_sandbox
         assert proj.writeEnabled is True
         ncs = proj.NaturalClasses
         nc = [ncs.Create(f"{TEST_PREFIX}nc{i}", f"N{i}") for i in range(4)]
@@ -87,13 +116,23 @@ class TestMultiSubruleLive:
 
         # a required and an excluded rule feature from a real item
         assert proj.lp.PhonologicalDataOA.PhonRuleFeatsOA is not None
+        from SIL.LCModel import IMoInflClassFactory
+        from SIL.LCModel.Core.Text import TsStringUtils
+
+        if pos.InflectionClassesOC.Count == 0:
+            # No inflection-class operation exists; a raw factory write is fine
+            # inside the session-long non-undoable task of this sandbox.
+            ic = proj.project.ServiceLocator.GetService(IMoInflClassFactory).Create()
+            pos.InflectionClassesOC.Add(ic)
+            ws = proj.project.DefaultAnalWs
+            ic.Name.set_String(ws, TsStringUtils.MakeString(f"{TEST_PREFIX}ic", ws))
         infl = list(pos.InflectionClassesOC)
-        feat = ops.GetOrCreateRuleFeature(infl[0]) if infl else None
-        if feat is not None:
-            ops.SetSubruleConstraints(guid, 1, required_features=[feat])
-            r = _reload(proj, guid)
-            assert [f.Guid for f in r.RightHandSidesOS[1].ReqRuleFeatsRC] == [feat.Guid]
-            assert ops.GetOrCreateRuleFeature(infl[0]).Guid == feat.Guid
+        feat = ops.GetOrCreateRuleFeature(infl[0])
+        assert feat is not None
+        ops.SetSubruleConstraints(guid, 1, required_features=[feat])
+        r = _reload(proj, guid)
+        assert [f.Guid for f in r.RightHandSidesOS[1].ReqRuleFeatsRC] == [feat.Guid]
+        assert ops.GetOrCreateRuleFeature(infl[0]).Guid == feat.Guid
 
         # reorder: move the last to the front
         pool_before = proj.lp.PhonologicalDataOA.ContextsOS.Count
