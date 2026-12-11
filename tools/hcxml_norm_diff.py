@@ -64,6 +64,8 @@ UNORDERED_CHILDREN = ("MorphologicalRuleDefinitions", "LexicalEntries", "AffixTe
                       "PhonologicalFeatureSystem", "NaturalClasses", "PartsOfSpeech",
                       "SegmentDefinitions", "BoundaryDefinitions")
 
+UNORDERED_SIBLINGS = ("SymbolicFeature", "MorphologicalPhonologicalRuleFeature", "FeatureValue")
+
 
 def _text(el, child):
     n = el.find(child)
@@ -203,8 +205,9 @@ def canon_tree(root):
             rest = sorted((c for c in par if c.tag != "Name"),
                           key=lambda e: ET.tostring(e, encoding="unicode"))
             par[:] = fixed + rest
-        # Feature definitions are unordered even where they share a parent with others.
-        for tag in ("SymbolicFeature", "MorphologicalPhonologicalRuleFeature"):
+        # Feature definitions and the feature values of a segment or class are sets
+        # (LCM stores them in guid order), even where they share a parent with others.
+        for tag in UNORDERED_SIBLINGS:
             kids = [c for c in par if c.tag == tag]
             if len(kids) > 1:
                 others = [c for c in par if c.tag != tag]

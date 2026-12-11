@@ -164,3 +164,17 @@ class TestUnresolvedReferencesAreErrors:
         root.find(".//PartOfSpeech[@id='pos2']").set("id", "pos1")
         with pytest.raises(ValueError, match="duplicate id"):
             lines(root)
+
+
+class TestSets:
+    def test_feature_values_of_a_segment_are_a_set(self):
+        a = ET.fromstring(
+            '<R><SegmentDefinition id="c1"><Representations><Representation>a</Representation>'
+            '</Representations><FeatureValue feature="f1" symbolValues="s1" />'
+            '<FeatureValue feature="f2" symbolValues="s2" /></SegmentDefinition>'
+            '<SymbolicFeature id="f1"><Name>x</Name><Symbols><Symbol id="s1">p</Symbol></Symbols></SymbolicFeature>'
+            '<SymbolicFeature id="f2"><Name>y</Name><Symbols><Symbol id="s2">q</Symbol></Symbols></SymbolicFeature></R>')
+        b = copy.deepcopy(a)
+        seg = b.find("SegmentDefinition")
+        seg[:] = [seg[0], seg[2], seg[1]]
+        assert nd.diff_lines(nd.canon_tree(a), nd.canon_tree(b)) == []
