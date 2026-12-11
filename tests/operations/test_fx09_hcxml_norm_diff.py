@@ -112,10 +112,12 @@ class TestMisWiringsAreDiffs:
                  '<Slot optional="true" morphologicalRules="mrule3"><Name>s2</Name></Slot>')
         assert diff_of(SLOTS=slots)
 
-    def test_rule_order_within_a_slot_is_a_diff(self):
+    def test_rule_order_within_a_slot_is_not_a_diff(self):
+        # IMoInflAffixSlot.Affixes is an LCM reference collection: its order is creation
+        # order, so it cannot be compared (which rules it holds still can, above).
         slots = ('<Slot optional="true" morphologicalRules="mrule2 mrule1"><Name>s1</Name></Slot>'
                  '<Slot optional="true" morphologicalRules="mrule3"><Name>s2</Name></Slot>')
-        assert diff_of(SLOTS=slots)
+        assert diff_of(SLOTS=slots) == []
 
     def test_reordered_slot_is_a_diff(self):
         slots = ('<Slot optional="true" morphologicalRules="mrule3"><Name>s2</Name></Slot>'

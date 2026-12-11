@@ -453,6 +453,17 @@ class _Parser:
                     self.refuse(g, 'feature "%s" is already in group "%s"'
                                 % (mem, grouped[mem]))
                 grouped[mem] = _name(g)
+            # HCLoader builds its groups from FieldWorks' own lists (exception features,
+            # inflection classes, variant types), so a group cannot be authored: the
+            # one every projection has is "exceptionFeatures", holding all of them.
+            if _name(g) != "exceptionFeatures":
+                self.refuse(g, 'group "%s" is not importable: HCLoader derives its groups '
+                               "(only exceptionFeatures, all exception features, can be "
+                               "reproduced)" % _name(g))
+            if set(members) != ids:
+                self.refuse(g, "the group lists %d of the %d declared features (HCLoader's "
+                               "exceptionFeatures group holds every one)"
+                            % (len(set(members)), len(ids)), "features")
 
     # -- strata
     def pick_stratum(self, lang, strata):

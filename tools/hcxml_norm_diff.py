@@ -22,6 +22,7 @@
 #   Copyright 2026
 #
 
+import copy
 import difflib
 import sys
 import xml.etree.ElementTree as ET
@@ -41,10 +42,15 @@ IDREF_ATTRS = frozenset("""
 """.split())
 
 # IDREFS attributes whose token order carries no meaning (they are sets): sorted
-# after resolution. Ordered ones are NOT here and keep their order: Stratum
-# phonologicalRules / morphologicalRules (rule order), Slot morphologicalRules
-# (the DTD says "these are ordered") and otherMorphemes / otherAllomorphs
-# (adjacency is read against the listed order).
+# after resolution. Slot morphologicalRules is a set: IMoInflAffixSlot.Affixes is an LCM
+# reference collection (HCLoader.LoadAffixTemplate enumerates it), so its order is
+# creation order, not data (fpc diacritic-segments: the witness projects a slot's two
+# rules in the reverse of the grammar.xml order). Which rules a slot holds still
+# matters and is compared. Ordered ones are NOT here and keep their order: Stratum
+# phonologicalRules / morphologicalRules (rule order) and otherMorphemes /
+# otherAllomorphs (adjacency is read against the listed order). A Stratum's
+# morphologicalRules is a set only when its morphologicalRuleOrder is "unordered" (every
+# HCLoader stratum is). Template slot order is the order of the Slot elements and is kept.
 UNORDERED_ATTRS = frozenset("""
     symbolValues features partsOfSpeech requiredPartsOfSpeech requiredMPRFeatures
     excludedMPRFeatures requiredSubcategorizedRules subcategorizations ruleFeatures
@@ -53,6 +59,7 @@ UNORDERED_ATTRS = frozenset("""
     headSubcategorizedRules nonHeadSubcategorizedRules headProdRestrictionsMprFeatures
     nonHeadProdRestrictionsMprFeatures outputProdRestrictionsMprFeatures MPRFeatures
 """.split())
+SLOT_RULES = ("Slot", "morphologicalRules")
 
 # Collections whose child order is load order, not meaning (LCM keeps these as guid-
 # ordered sets), so their children are sorted by resolved content. Everything else
@@ -91,7 +98,8 @@ class _Keys:
                 raise ValueError("duplicate id %r (%s)" % (i, el.tag))
             self.by_id[i] = el
         self.cache = {}
-        self.used = {}
+        self.bases = {}
+        self.groups = {}
 
     def ref(self, ident, where):
         el = self.by_id.get(ident)
@@ -103,67 +111,155 @@ class _Keys:
         sibs = [c for c in self.parent[el] if c.tag == el.tag]
         return sibs.index(el)
 
-    def _base(self, el):
+    def _local(self, el):
+        """The element's own label, from its content (no other element's key, except
+        through a reference to an unrelated tree) and its context parent, if any:
+        returns (label, context element or None)."""
         t = el.tag
         par = self.parent.get(el)
         if t == "SegmentDefinition":
-            return "seg:" + _first_rep(el)
+            return "seg:" + _first_rep(el), None
         if t == "BoundaryDefinition":
-            return "bdry:" + _first_rep(el)
+            return "bdry:" + _first_rep(el), None
         if t == "CharacterDefinitionTable":
-            return "table:" + _text(el, "Name")
+            return "table:" + _text(el, "Name"), None
         if t == "PartOfSpeech":
-            return "pos:" + _text(el, "Name")
+            return "pos:" + _text(el, "Name"), None
         if t == "SymbolicFeature":
-            return "feat:" + _text(el, "Name")
+            return "feat:" + _text(el, "Name"), None
         if t == "ComplexFeature":
-            return "cfeat:" + _text(el, "Name")
+            return "cfeat:" + _text(el, "Name"), None
         if t == "Symbol":
-            return "sym:%s.%s" % (_text(self.parent[par], "Name"),
-                                  (el.text or "").strip())
+            return "sym:%s.%s" % (_text(self.parent[par], "Name"), (el.text or "").strip()), None
         if t == "MorphologicalPhonologicalRuleFeature":
-            return "mpr:" + (el.text or "").strip()
+            return "mpr:" + (el.text or "").strip(), None
         if t in ("FeatureNaturalClass", "SegmentNaturalClass"):
-            return "nc:" + _text(el, "Name")
+            return "nc:" + _text(el, "Name"), None
         if t == "PhonologicalRule":
-            return "prule:" + _text(el, "Name")
+            return "prule:" + _text(el, "Name"), None
         if t == "MetathesisRule":
-            return "meta:" + _text(el, "Name")
+            return "meta:" + _text(el, "Name"), None
         if t == "VariableFeature":
-            rule = self.parent[par]
-            return "var:%s:%s" % (self.key(rule), self.ref(el.get("phonologicalFeature"),
-                                                            "VariableFeature@phonologicalFeature"))
+            return "var:" + self.ref(el.get("phonologicalFeature"),
+                                     "VariableFeature@phonologicalFeature"), self.parent[par]
         if t in ("MorphologicalRule", "RealizationalRule", "CompoundingRule"):
-            return "mrule:" + _text(el, "Name")
+            return "mrule:" + _text(el, "Name"), None
         if t in ("MorphologicalSubrule", "CompoundingSubrule"):
-            return "msub:%s:%d" % (self.key(self.parent[par]), self._index(el))
+            # Labelled by what it inserts, not by position: twins with the same output are
+            # told apart by what refers to them (see key()).
+            shapes = ",".join((n.text or "").strip() for n in el.iter("PhoneticShape"))
+            return "msub:" + shapes, self.parent[par]
         if t == "LexicalEntry":
             ident = _text(el, "MorphemeId") or _text(el, "Gloss")
-            if not ident:
-                ident = _text(el.find("Allomorphs/Allomorph"), "PhoneticShape")
-            return "entry:" + ident
+            first = el.find("Allomorphs/Allomorph")
+            shape = _text(first, "PhoneticShape") if first is not None else ""
+            pos = self.ref(el.get("partOfSpeech"), "LexicalEntry@partOfSpeech") \
+                if el.get("partOfSpeech") else "-"
+            # POS and first form keep same-named entries apart without relying on order.
+            return "entry:%s:%s:%s" % (ident, pos, shape), None
         if t == "Allomorph":
-            return "allo:%s:%s" % (self.key(self.parent[par]), _text(el, "PhoneticShape"))
+            return "allo:" + _text(el, "PhoneticShape"), self.parent[par]
         if t == "Family":
-            return "family:" + (el.text or "").strip()
+            return "family:" + (el.text or "").strip(), None
         if t == "SyntacticRule":
-            return "syn:" + (el.text or "").strip()
+            return "syn:" + (el.text or "").strip(), None
         # Anything else with an id (PhoneticSequence, SimpleContext, Segment, ...) is
         # keyed by its tag and position under the nearest keyed ancestor.
         anc = par
         while anc is not None and anc.get("id") is None:
             anc = self.parent.get(anc)
-        return "%s:%s:%d" % (t, self.key(anc) if anc is not None else "-", self._index(el))
+        return "%s:%d" % (t, self._index(el)), anc
+
+    def _coarse(self, el):
+        """A short content label that needs no other key (so it cannot recurse)."""
+        txt = (_first_rep(el) or _text(el, "Name") or _text(el, "PhoneticShape")
+               or _text(el, "MorphemeId") or _text(el, "Gloss") or (el.text or "").strip())
+        return "%s:%s" % (el.tag, txt)
+
+    def _signature(self, el):
+        """What points at ``el``, as a label that does not depend on document order."""
+        sig = []
+        for r in self.root.iter():
+            hit = False
+            parts = []
+            for k, v in sorted(r.attrib.items()):
+                if k not in IDREF_ATTRS:
+                    continue
+                toks = []
+                for t in v.split():
+                    if t == el.get("id"):
+                        hit = True
+                        toks.append("SELF")
+                    elif t in self.by_id:
+                        toks.append(self._coarse(self.by_id[t]))
+                    else:
+                        toks.append(t)
+                parts.append((k, tuple(toks)))
+            if hit:
+                sig.append((r.tag, tuple(parts)))
+        return tuple(sorted(sig))
+
+    def base(self, el):
+        """The key before tie-breaking: the label, qualified by the context's key."""
+        b = self.bases.get(el)
+        if b is None:
+            label, ctx = self._local(el)
+            b = label if ctx is None else "%s@%s" % (label, self.key(ctx))
+            self.bases[el] = b
+        return b
 
     def key(self, el):
         k = self.cache.get(el)
-        if k is None:
-            base = self._base(el)
-            n = self.used.get(base, 0) + 1
-            self.used[base] = n
-            k = base if n == 1 else "%s#%d" % (base, n)   # index only breaks ties
-            self.cache[el] = k
-        return k
+        if k is not None:
+            return k
+        label, ctx = self._local(el)
+        group = self.groups.get((label, ctx))
+        if group is None:
+            group = self.groups[(label, ctx)] = [
+                e for e in self.root.iter()
+                if e.tag == el.tag and e.get("id") is not None
+                and self._local(e) == (label, ctx)]
+        base = self.base(el)
+        if len(group) > 1:
+            # Elements of identical content are told apart by what refers to them, and
+            # only then by document order, so a swap of interchangeable twins is not a
+            # diff but a change of who points at which twin is.
+            order = sorted(range(len(group)), key=lambda i: (self._signature(group[i]), i))
+            for rank, i in enumerate(order):
+                self.cache[group[i]] = base if rank == 0 else "%s#%d" % (base, rank + 1)
+        else:
+            self.cache[el] = base
+        return self.cache[el]
+
+
+def _blank(el):
+    """Serialisation of ``el`` without any generated key (ids and CopyFromInput indices)."""
+    c = copy.deepcopy(el)
+    c.tail = None
+    for e in c.iter():
+        e.attrib.pop("id", None)
+        if e.tag == "CopyFromInput":
+            e.attrib.pop("index", None)
+    return ET.tostring(c, encoding="unicode")
+
+
+def _order_twins(root):
+    """Siblings identical in everything but their keys are interchangeable (two
+    subrules of one rule that differ only in who points at them); a list keeps its
+    order, but such twins are put in key order so their swap is not a diff while
+    the references to them still are."""
+    for par in list(root.iter()):
+        kids = list(par)
+        runs = {}
+        for i, c in enumerate(kids):
+            if c.get("id") is not None:
+                runs.setdefault(_blank(c), []).append(i)
+        for idxs in runs.values():
+            if len(idxs) > 1:
+                ordered = sorted((kids[i] for i in idxs), key=lambda e: e.get("id"))
+                for i, c in zip(idxs, ordered):
+                    kids[i] = c
+        par[:] = kids
 
 
 def canon_tree(root):
@@ -190,7 +286,11 @@ def canon_tree(root):
                 if not toks:
                     raise ValueError("empty reference in %s%s" % (where, k))
                 out = [keys.ref(t, where + k) for t in toks]
-                el.set(k, " ".join(sorted(out) if k in UNORDERED_ATTRS else out))
+                unordered = (k in UNORDERED_ATTRS or (el.tag, k) == SLOT_RULES
+                             or (el.tag == "Stratum" and k == "morphologicalRules"
+                                 and el.get("morphologicalRuleOrder") == "unordered"))
+                el.set(k, " ".join(sorted(out) if unordered else out))
+    _order_twins(root)
     # Sort innermost collections first so an outer sort sees already-sorted children.
     depth = {}
 
