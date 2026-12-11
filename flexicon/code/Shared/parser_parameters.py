@@ -141,9 +141,27 @@ def _root(xml_text):
     return root
 
 
+# FieldWorks' new-project template (Templates/NewLangProj.fwdata, MoMorphData
+# ParserParameters, lines 4420-4429) holds only an <XAmple> block, no <HC> and
+# no <ActiveParser>. HCLoader treats a missing <HC> as all defaults
+# (HCLoader.cs lines 106-109), and ``parse_parameters`` reports the same.
+TEMPLATE_XAMPLE = {
+    "MaxPrefixes": 5,
+    "MaxInfixes": 1,
+    "MaxSuffixes": 5,
+    "MaxInterfixes": 0,
+    "MaxNulls": 1,
+    "MaxAnalysesToReturn": 10,
+}
+
+
 def default_xml():
-    """The XML a new project is seeded with: ``<HC>`` holding FieldWorks' defaults."""
-    return apply_parameters(None, hc={})
+    """The XML a new project is seeded with: the one FieldWorks' template holds."""
+    root = ET.Element("ParserParameters")
+    xa = ET.SubElement(root, "XAmple")
+    for name, value in TEMPLATE_XAMPLE.items():
+        ET.SubElement(xa, name).text = str(value)
+    return ET.tostring(root, encoding="unicode")
 
 
 def parse_parameters(xml_text):

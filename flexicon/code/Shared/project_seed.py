@@ -46,12 +46,21 @@ from SIL.LCModel.Core.Text import TsStringUtils
 
 from . import parser_parameters
 
-DEFAULT_PHONEME_SET_NAME = "Default"
+# FieldWorks' template (Templates/NewLangProj.fwdata, PhPhonemeSet at line 5655)
+# gives the set Name and Description "Main phoneme set" in ws "en", the
+# analysis ws; its guid is be7fe79c-ea5e-11de-8151-0013722f8dec, which
+# IPhPhonemeSetFactory has no overload to set.
+DEFAULT_PHONEME_SET_NAME = "Main phoneme set"
 
-# kind -> (well-known guid, default representation)
+# kind -> (well-known guid, default representation, description). Template
+# PhBdryMarker objects: NewLangProj.fwdata lines 489-500 ('+', "Morpheme
+# boundary") and 1055-1066 ('#', "Word boundary"); Name and the PhCode
+# Representation (lines 5694-5703) are the character, Description is English
+# text in the analysis ws. LcmCache.AssignVernacularWritingSystemToDefaultPhPhonemes
+# moves Name and code to the vernacular ws on project creation.
 BOUNDARY_KINDS = {
-    "morpheme": (LangProjectTags.kguidPhRuleMorphBdry, "+"),
-    "word": (LangProjectTags.kguidPhRuleWordBdry, "#"),
+    "morpheme": (LangProjectTags.kguidPhRuleMorphBdry, "+", "Morpheme boundary"),
+    "word": (LangProjectTags.kguidPhRuleWordBdry, "#", "Word boundary"),
 }
 
 
@@ -76,9 +85,9 @@ def ensure_phoneme_set(cache):
     phoneme_set = cache.ServiceLocator.GetService(IPhPhonemeSetFactory).Create()
     phon_data.PhonemeSetsOS.Add(phoneme_set)
     ws = cache.DefaultAnalWs
-    phoneme_set.Name.set_String(
-        ws, TsStringUtils.MakeString(DEFAULT_PHONEME_SET_NAME, ws)
-    )
+    text = TsStringUtils.MakeString(DEFAULT_PHONEME_SET_NAME, ws)
+    phoneme_set.Name.set_String(ws, text)
+    phoneme_set.Description.set_String(ws, text)
     return phoneme_set, True
 
 
@@ -109,7 +118,7 @@ def ensure_boundary_marker(cache, kind, representation=None):
     ``representation`` overrides the default character. Returns
     ``(marker, created)``.
     """
-    guid, default_rep = BOUNDARY_KINDS[kind]
+    guid, default_rep, description = BOUNDARY_KINDS[kind]
     rep = representation if representation else default_rep
     phoneme_set, _ = ensure_phoneme_set(cache)
     existing = find_boundary_marker(phoneme_set, guid)
@@ -123,6 +132,10 @@ def ensure_boundary_marker(cache, kind, representation=None):
     code = cache.ServiceLocator.GetService(IPhCodeFactory).Create()
     marker.CodesOS.Add(code)
     code.Representation.set_String(ws, text)
+    ws_anal = cache.DefaultAnalWs
+    marker.Description.set_String(
+        ws_anal, TsStringUtils.MakeString(description, ws_anal)
+    )
     return marker, True
 
 

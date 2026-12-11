@@ -68,8 +68,14 @@ def test_create_seed_parameters_save_reopen_read_back(live_runtime):
         assert project.writeEnabled is True
         assert os.path.getsize(path) > 10_000, "project was not saved to disk"
 
-        # Seeded by CreateProject, idempotent when asked again.
+        # Seeded by CreateProject, idempotent when asked again; matches
+        # FieldWorks' template (NewLangProj.fwdata 5655: "Main phoneme set").
         phoneme_set = project.Phonemes.EnsurePhonemeSet()
+        from SIL.LCModel.Core.KernelInterfaces import ITsString
+
+        assert ITsString(phoneme_set.Name.BestAnalysisAlternative).Text == "Main phoneme set"
+        assert ITsString(phoneme_set.Description.BestAnalysisAlternative).Text == "Main phoneme set"
+        assert project.ParserParameters.GetParameters()["XAmple"]["MaxAnalysesToReturn"] == 10
         assert project.Phonemes.EnsurePhonemeSet() == phoneme_set
         markers = project.Phonemes.EnsureBoundaryMarkers()
         assert set(markers) == {"morpheme", "word"}
@@ -99,6 +105,13 @@ def test_create_seed_parameters_save_reopen_read_back(live_runtime):
             for m in reopened.Phonemes.GetBoundaryMarkers()
         )
         assert reps == ["#", "+"]
+        from SIL.LCModel.Core.KernelInterfaces import ITsString
+
+        descs = sorted(
+            ITsString(m.Description.BestAnalysisAlternative).Text
+            for m in reopened.Phonemes.GetBoundaryMarkers()
+        )
+        assert descs == ["Morpheme boundary", "Word boundary"]
 
         from SIL.LCModel import LangProjectTags
 

@@ -22,7 +22,7 @@ from flexicon.code.Shared import parser_parameters as pp
 
 
 class TestDefaults:
-    def test_default_xml_holds_every_hc_default(self):
+    def test_default_xml_is_the_template_and_reads_every_hc_default(self):
         parsed = pp.parse_parameters(pp.default_xml())
         assert parsed["HC"] == {
             "DelReapps": 0,
@@ -37,7 +37,16 @@ class TestDefaults:
             "MakePartialsFinal": False,
             "Strata": "",
         }
-        assert parsed["XAmple"] == {}
+        # The XAmple block is FieldWorks' template's (NewLangProj.fwdata 4420-4429).
+        assert parsed["XAmple"] == {
+            "MaxPrefixes": 5,
+            "MaxInfixes": 1,
+            "MaxSuffixes": 5,
+            "MaxInterfixes": 0,
+            "MaxNulls": 1,
+            "MaxAnalysesToReturn": 10,
+        }
+        assert "<HC" not in pp.default_xml()
         assert parsed["CompoundRules"] == {}
         assert parsed["ActiveParser"] is None
 
