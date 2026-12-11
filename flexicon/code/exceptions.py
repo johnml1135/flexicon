@@ -127,6 +127,113 @@ class FP_ParameterError(FP_RuntimeError):
         super().__init__(msg)
 
 
+class FP_StrataLayoutError(FP_ParameterError):
+    """
+    A stratum layout that FieldWorks' HermitCrab loader (HCLoader) cannot
+    build exactly. Nothing is written when this is raised.
+
+    HCLoader has no stratum object: it builds Morphology, Clitics and
+    Surface and the ``HC/Strata`` ParserParameters string moves items out of
+    them by name. ``Strata.SetHCLayout`` raises one of the subclasses below
+    for each layout that string cannot express, instead of approximating it.
+
+    Attributes:
+        - reason -- short stable code, the same for every instance of a
+          subclass (e.g. ``"name-clash"``)
+    """
+
+    reason = "strata-layout"
+
+
+class FP_StrataOrderError(FP_StrataLayoutError):
+    """A stratum asked for linear or cyclic rule order; HCLoader makes every stratum unordered."""
+
+    reason = "order"
+
+
+class FP_StrataTableError(FP_StrataLayoutError):
+    """A stratum asked for its own character table; HCLoader gives all strata one table."""
+
+    reason = "table"
+
+
+class FP_StrataCliticsNotLastError(FP_StrataLayoutError):
+    """Clitics was given anywhere but last; HCLoader always keeps Clitics last."""
+
+    reason = "clitics-not-last"
+
+
+class FP_StrataCliticItemError(FP_StrataLayoutError):
+    """A clitic entry or clitic rule was listed in a stratum; clitic items stay in Clitics."""
+
+    reason = "clitic-item"
+
+
+class FP_StrataSlottedRuleError(FP_StrataLayoutError):
+    """A slotted affix rule was listed in a stratum; HCLoader puts slotted rules in no stratum."""
+
+    reason = "slotted-rule"
+
+
+class FP_StrataItemKindError(FP_StrataLayoutError):
+    """A listed object is not an item of that kind that HCLoader loads into a stratum."""
+
+    reason = "item-kind"
+
+
+class FP_StrataNameError(FP_StrataLayoutError):
+    """An item's name cannot be carried by the HC/Strata string (empty, edge space, comma, parenthesis, reserved word)."""
+
+    reason = "name"
+
+
+class FP_StrataNameClashError(FP_StrataLayoutError):
+    """Items in different strata (or one in Clitics) share a name; HC/Strata moves every item of a name together."""
+
+    reason = "name-clash"
+
+
+class FP_StrataUnlistedItemError(FP_StrataLayoutError):
+    """An item HCLoader puts in Morphology is in no listed stratum, which would leave a stray Morphology stratum."""
+
+    reason = "unlisted-item"
+
+
+class FP_StrataDuplicateItemError(FP_StrataLayoutError):
+    """An item is listed in two strata, or twice."""
+
+    reason = "duplicate-item"
+
+
+class FP_StrataEmptyError(FP_StrataLayoutError):
+    """No strata, or a stratum with no items; HCLoader drops empty strata."""
+
+    reason = "empty-stratum"
+
+
+class FP_StrataHCLoaderDefectError(FP_StrataLayoutError):
+    """
+    FieldWorks' HCLoader cannot load any HC/Strata layout correctly (PAUSED).
+
+    ``HCLoader.MoveMatchingItems`` does ``target.Add(item); source.Remove(item)``
+    and SIL.Machine's ``Stratum`` collection handlers set ``Stratum = null`` on
+    remove, after the add set it, so every moved entry, affix rule and template
+    ends with ``Stratum == null``. A moved stem entry then throws a
+    NullReferenceException at parse and at ``XmlLanguageWriter.Save``; a moved
+    rule throws at save and silently changes nothing at parse. Fix: ``Remove``
+    before ``Add``. Run-verified 2026-12-11 (Machine 3.8.2 and 3.9.6). Raised
+    before anything is written.
+    """
+
+    reason = "hcloader-defect"
+
+
+class FP_StrataCompoundingError(FP_StrataLayoutError):
+    """Compound rules, or default compounding, would stay in Morphology and add a stratum."""
+
+    reason = "compounding"
+
+
 class FP_TransactionError(FP_RuntimeError):
     def __init__(self, message):
         super().__init__(message)
