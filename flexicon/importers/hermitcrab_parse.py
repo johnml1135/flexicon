@@ -968,6 +968,10 @@ class _Parser:
                                      'morphologicalRuleOrder="%s" (FieldWorks\' '
                                      "Morphology stratum is unordered)" % (rid, order),
                             "morphologicalRuleOrder")
+            if not rule.required_pos:
+                self.refuse(stratum, 'derivational rule "%s" has no requiredPartsOfSpeech '
+                                     "(flexicon's MSA.CreateDerivAff needs the input "
+                                     "category)" % rule.id)
             rule.derivational = True
         for rule in m.morph_rules.values():
             if not rule.derivational and rule.output_pos and \

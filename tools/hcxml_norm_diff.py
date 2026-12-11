@@ -61,7 +61,8 @@ def canon(path):
         for k, v in list(el.attrib.items()):
             if k in ("id",) and v in idmap:
                 del el.attrib[k]
-            elif k in ("phonologicalRules", "morphologicalRules", "slots") or v in idmap:
+            elif k in ("phonologicalRules", "morphologicalRules", "slots") or v in idmap \
+                    or (v.split() and all(t in idmap for t in v.split())):
                 el.set(k, " ".join(sorted(idmap.get(t, t) for t in v.split())))
     for tag in ("MorphologicalRuleDefinitions", "LexicalEntries", "AffixTemplates",
                 "MorphemeCoOccurrenceRules", "AllomorphCoOccurrenceRules"):
