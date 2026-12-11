@@ -155,7 +155,7 @@ What it proves: the loaded model says what grammar.xml says, owner by owner, for
 that FieldWorks (its parser, its UI, a FLEx-authored project) treats the authored structures as this importer wrote them (no witness exists); anything
 outside the list (the process slice and `hcxml_norm_diff` cover other parts); the order of regions and of feature values (sets in LCM);
 owners with identical keys are told apart only as a multiset; the part-of-speech structure HCLoader adds to each stem-name region; foot features and
-complex-feature type declarations (refused or not written). It is calibrated offline by `test_fx11_hcxml_head_slice_diff.py`: 31 mutations,
+complex-feature type declarations (refused or not written). It is calibrated offline by `test_fx11_hcxml_head_slice_diff.py`: 29 mutations,
 each of which must produce a diff (wrong owner of a required, output, entry, subrule, allomorph and stem-name fact; swapped entry structures; changed values, regions,
 names, parts of speech, symbols and features).
 
