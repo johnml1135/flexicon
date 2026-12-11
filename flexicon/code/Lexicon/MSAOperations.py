@@ -1503,6 +1503,12 @@ class MSAOperations(BaseOperations):
             struct_guid (str, optional): GUID kept as the new top-level
                 structure's identity.
 
+        Note:
+            The new structure has no ``TypeRA``. FieldWorks' own UI
+            creates MSA feature structures the same way (see
+            FdoUi/InflectionFeatureEditor.cs, ``IFsFeatStrucFactory.Create``
+            with no type), and HCLoader ignores the type.
+
         Raises:
             FP_ReadOnlyError: If the project is not write-enabled.
             FP_NullParameterError: If ``sense_or_msa`` or ``spec`` is None.

@@ -143,3 +143,109 @@ def test_feature_system_stem_names_and_head_features_round_trip(live_runtime):
         assert reopened.Allomorphs.GetRequiredFeatures(suffix2.LexemeFormOA) == {ng: plg}
     finally:
         reopened.CloseProject()
+
+
+@pytest.mark.live_phase("POSOperations", "write")
+def test_derivational_clear_replace_nested_regions_and_refusal(live_runtime):
+    from flexicon import FLExProject
+    from flexicon.code.FLExProject import FP_ParameterError
+
+    projects = live_runtime
+    path = os.path.join(projects, "Fx07LiveB", "Fx07LiveB.fwdata")
+    seen = {}
+
+    project = FLExProject.CreateProject("Fx07LiveB", projects)
+    try:
+        feats = project.InflectionFeatures
+        tense, (past, pres) = feats.CreateClosedFeatureWithValues(
+            "tense", "tns", [("past", "pst"), ("present", "prs")]
+        )
+        number, (sg, pl) = feats.CreateClosedFeatureWithValues(
+            "number", "num", [("singular", "sg"), ("plural", "pl")]
+        )
+        agr = feats.Create("agr", "agr", type="complex")
+        tg, pastg, presg = str(tense.Guid), str(past.Guid), str(pres.Guid)
+        ng, sgg, plg = str(number.Guid), str(sg.Guid), str(pl.Guid)
+        ag = str(agr.Guid)
+
+        verb = project.POS.Create("Verb", "V")
+        noun = project.POS.Create("Noun", "N")
+        verb_guid = verb.Guid
+
+        sn = project.POS.CreateStemName(verb, "short", regions=[{tg: pastg}])
+        sn_guid = sn.Guid
+        # regions=[] means exactly none; SetStemNameRegions replaces; Remove.
+        empty = project.POS.CreateStemName(verb, "empty", regions=[])
+        assert project.POS.GetStemNameRegionCount(empty) == 0
+        project.POS.SetStemNameRegions(sn, [{tg: pastg}, {tg: presg}, {ng: plg}])
+        project.POS.RemoveStemNameRegion(sn, 2)
+        project.POS.AddStemNameRegion(sn, {tg: pastg, ng: sgg})
+        seen["regions"] = project.POS.GetStemNameRegions(sn)
+
+        # Derivational affix: From/To features, from-stem-name, allomorph stem name.
+        suf = project.LexEntry.Create("-er", morph_type_name="suffix")
+        suf_guid = suf.Guid
+        dsense = suf.SensesOS[0]
+        dmsa = project.MSA.CreateDerivAff(dsense, verb, noun)
+        dmsa_guid = dmsa.Guid
+        project.MSA.SetDerivFromFeatures(dmsa, {tg: presg})
+        project.MSA.SetDerivToFeatures(dmsa, {ng: plg})
+        project.MSA.SetDerivFromStemName(dmsa, sn)
+        assert project.MSA.GetDerivFromStemName(dmsa).Guid == sn_guid
+
+        # Stem MSA: replace semantics, nested spec, clear.
+        stem = project.LexEntry.Create("run")
+        stem_guid = stem.Guid
+        sense = stem.SensesOS[0]
+        msa = project.MSA.CreateStem(sense, verb)
+        project.Allomorphs.SetStemName(stem.LexemeFormOA, sn)
+        project.MSA.SetFeatures(msa, {ng: plg})
+        project.MSA.SetFeatures(msa, {tg: pastg})   # replaces, not merges
+        assert project.MSA.GetFeatures(msa) == {tg: pastg}
+        project.MSA.SetFeatures(msa, {ag: {ng: sgg}}, struct_guid=None)
+        seen["nested"] = project.MSA.GetFeatures(msa)
+        assert seen["nested"] == {ag: {ng: sgg}}
+        project.MSA.ClearFeatures(msa)
+        assert project.MSA.GetFeatures(msa) in ({}, None)
+        project.MSA.SetFeatures(msa, {ng: sgg})
+
+        # Bad input is refused and leaves the structure untouched.
+        for bad in ({str(verb.Guid): plg}, {ng: pastg}, {ng: plg, ng.upper(): sgg}):
+            with pytest.raises(FP_ParameterError):
+                project.MSA.SetFeatures(msa, bad)
+            assert project.MSA.GetFeatures(msa) == {ng: sgg}
+    finally:
+        project.CloseProject()
+
+    # Reopen writable: delete the stem name that an allomorph and a deriv
+    # MSA reference, then read the references back.
+    writable = FLExProject()
+    writable.OpenProject(path, writeEnabled=True)
+    try:
+        verb2 = _get(writable, verb_guid)
+        sn2 = next(s for s in verb2.StemNamesOC if s.Guid == sn_guid)
+        suf2 = _get(writable, suf_guid)
+        stem2 = _get(writable, stem_guid)
+        assert writable.Allomorphs.GetStemName(stem2.LexemeFormOA).Guid == sn_guid
+        assert writable.MSA.GetDerivFromStemName(_get(writable, dmsa_guid)) is not None
+        writable.POS.DeleteStemName(sn2)
+    finally:
+        writable.CloseProject()
+
+    reopened = FLExProject()
+    reopened.OpenProject(path, writeEnabled=False)
+    try:
+        suf3 = _get(reopened, suf_guid)
+        assert reopened.MSA.GetDerivFromStemName(_get(reopened, dmsa_guid)) is None
+        dsense3 = suf3.SensesOS[0]
+        assert reopened.MSA.GetDerivFromFeatures(dsense3) == {tg: presg}
+        assert reopened.MSA.GetDerivToFeatures(dsense3) == {ng: plg}
+        stem3 = _get(reopened, stem_guid)
+        assert reopened.Allomorphs.GetStemName(stem3.LexemeFormOA) is None
+        assert reopened.MSA.GetStemFeatures(stem3.SensesOS[0]) == {ng: sgg}
+        names = [_label(s.Name, reopened.project.DefaultAnalWs)
+                 for s in _get(reopened, verb_guid).StemNamesOC]
+        assert names == ["empty"]
+        print("EVIDENCE regions=%r nested=%r" % (seen["regions"], seen["nested"]))
+    finally:
+        reopened.CloseProject()
