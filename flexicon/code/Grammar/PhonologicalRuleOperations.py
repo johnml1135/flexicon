@@ -13,12 +13,13 @@
 
 # Import BaseOperations parent class
 from ..BaseOperations import BaseOperations, OperationsMethod, wrap_enumerable
-from ..Shared.string_utils import normalize_match_key
+from ..Shared.string_utils import normalize_match_key, best_analysis_text
 
 # Import FLEx LCM types
 from SIL.LCModel import (
     IPhRegularRuleFactory,  # Fixed: was IPhPhonRuleFactory
     IPhSegRuleRHSFactory,
+    IPhPhonRuleFeatFactory,
     IPhSegmentRuleFactory,
     IPhSimpleContextNC,
     IPhSimpleContextNCFactory,
@@ -1381,7 +1382,8 @@ class PhonologicalRuleOperations(BaseOperations):
 
     @OperationsMethod
     def WireRule(self, rule_or_hvo, input_pattern=None, output_change=None,
-                 left_context=None, right_context=None, mode="replace"):
+                 left_context=None, right_context=None, mode="replace",
+                 rhs_index=0):
         """
         High-level composer for phonological rules using SPE notation.
 
@@ -1396,6 +1398,12 @@ class PhonologicalRuleOperations(BaseOperations):
             right_context: List of pattern elements for the right-side context.
             mode: ``"replace"`` (default) clears existing slots before wiring;
                 ``"append"`` adds to existing.
+            rhs_index: Which sub-rule (``RightHandSidesOS`` element) to wire.
+                Defaults to 0. ``rhs_index == GetSubruleCount(rule)`` appends
+                a new, empty sub-rule at the end and wires it (``AddSubrule``
+                is the fuller way to do that). ``input_pattern`` belongs to
+                the rule, not a sub-rule: for ``rhs_index > 0`` it is only
+                touched when given.
 
         Raises:
             FP_ReadOnlyError: If the project is not opened with write enabled.
@@ -1477,31 +1485,385 @@ class PhonologicalRuleOperations(BaseOperations):
             raise FP_ParameterError(
                 "Rule has no RightHandSidesOS; not a structural rule type."
             )
-        # Pre-flight: if the rule has no RHS yet, verify the factory is available
+        rhs_count = rule.RightHandSidesOS.Count
+        if rhs_index < 0 or rhs_index > rhs_count:
+            raise IndexError(
+                f"rhs_index {rhs_index!r} out of range: rule has {rhs_count} "
+                f"sub-rule(s); use 0..{rhs_count} (== count appends)."
+            )
+        # Pre-flight: if a new RHS is needed, verify the factory is available
         # before opening the transaction (avoids an orphaned mid-clear state on
         # mode="replace" when the factory is missing).
-        if rule.RightHandSidesOS.Count == 0:
-            rhs_factory = self.project.project.ServiceLocator.GetService(
-                IPhSegRuleRHSFactory
-            )
-            if rhs_factory is None:
-                raise FP_ParameterError(
-                    "IPhSegRuleRHSFactory service is unavailable; "
-                    "cannot create RHS for rule."
-                )
+        if rhs_index == rhs_count:
+            rhs_factory = self.__RhsFactory()
         else:
             rhs_factory = None  # existing RHS will be reused; factory not needed
 
         with self._TransactionCM("Wire phonological rule"):
-            if rule.RightHandSidesOS.Count == 0:
+            if rhs_index == rhs_count:
                 rhs = rhs_factory.Create()
                 # Attach BEFORE further property writes (Phase 2 ownership rule).
                 rule.RightHandSidesOS.Add(rhs)
-            rhs = rule.RightHandSidesOS[0]
+            rhs = rule.RightHandSidesOS[rhs_index]
 
-            # --- Clear existing slots if mode == 'replace' ---
-            if mode == "replace":
+            # --- Clear the rule-level slot if mode == 'replace' ---
+            if mode == "replace" and (rhs_index == 0 or input_pattern):
                 self.__ClearSequence(rule.StrucDescOS)
+
+            # --- Wire input pattern -> rule.StrucDescOS ---
+            if input_pattern:
+                for elem in input_pattern:
+                    ctx = self.__BuildSimpleContext(elem, slot_name="input_pattern")
+                    rule.StrucDescOS.Add(ctx)
+                    self.__PopulateSimpleContext(ctx, elem)
+
+            self.__WireRhsSlots(rhs, output_change, left_context,
+                                right_context, replace=(mode == "replace"))
+
+    # ------------------------------------------------------------------
+    # Sub-rules (PhRegularRule.RightHandSidesOS)
+    # ------------------------------------------------------------------
+
+    @OperationsMethod
+    def GetSubruleCount(self, rule_or_hvo):
+        """
+        Number of sub-rules (``PhSegRuleRHS``) of a phonological rule.
+
+        Returns:
+            int: ``RightHandSidesOS.Count``; 0 for a rule kind without
+                right-hand sides (metathesis) or a rule not yet wired.
+
+        Raises:
+            FP_NullParameterError: If rule_or_hvo is None.
+
+        See Also:
+            GetSubrules, AddSubrule
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "PhSegmentRule")
+        rhs = getattr(rule, "RightHandSidesOS", None)
+        return 0 if rhs is None else int(rhs.Count)
+
+    @OperationsMethod
+    def GetSubrules(self, rule_or_hvo):
+        """
+        The sub-rules of a phonological rule, in application order.
+
+        Returns:
+            list: The IPhSegRuleRHS objects. Read one sub-rule's parts with
+                ``GetLeftContext`` / ``GetRightContext`` /
+                ``GetInputPOSes`` / ``GetRequiredRuleFeatures`` /
+                ``GetExcludedRuleFeatures`` (each takes ``rhs_index``); its
+                structural change is ``rhs.StrucChangeOS``.
+
+        Raises:
+            FP_NullParameterError: If rule_or_hvo is None.
+
+        See Also:
+            GetSubruleCount, AddSubrule
+        """
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "PhSegmentRule")
+        rhs = getattr(rule, "RightHandSidesOS", None)
+        return [] if rhs is None else list(rhs)
+
+    @OperationsMethod
+    def AddSubrule(self, rule_or_hvo, output_change=None, left_context=None,
+                   right_context=None, input_poses=None,
+                   required_features=None, excluded_features=None,
+                   index=None):
+        """
+        Add a sub-rule (a ``PhSegRuleRHS``) to a phonological rule.
+
+        A regular rule can have several sub-rules; HermitCrab tries them in
+        order and applies the first whose environment, parts of speech and
+        rule features fit. Each has its own structural change, left/right
+        environment, input parts of speech, and required/excluded rule
+        features. The rule's input pattern (``StrucDescOS``) is shared and is
+        set with ``WireRule(input_pattern=...)``.
+
+        Args:
+            rule_or_hvo: The IPhRegularRule (or HVO).
+            output_change: Pattern elements for the structural change
+                (Seg/NC, no Boundary), as in ``WireRule``.
+            left_context: Pattern elements for the left environment.
+            right_context: Pattern elements for the right environment.
+            input_poses: Parts of speech (objects, HVOs or GUIDs) the
+                sub-rule is limited to; None or empty means any.
+            required_features: Rule features the word must have. Each item
+                is an IPhPhonRuleFeat, or an inflection class / MPR
+                feature (CmPossibility) for which the matching rule
+                feature is found or created (``GetOrCreateRuleFeature``).
+            excluded_features: Rule features the word must not have; same
+                item types.
+            index: Where to insert, 0..count. Default None appends.
+
+        Returns:
+            The new IPhSegRuleRHS. Its position is its index in
+            ``GetSubrules``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not opened with write enabled.
+            FP_NullParameterError: If rule_or_hvo is None.
+            FP_ParameterError: Not a structural rule, a malformed pattern
+                element, an unresolvable POS or feature.
+            IndexError: If index is out of range.
+
+        Notes:
+            HCLoader (LoadRewriteRule) reads exactly these per sub-rule:
+            InputPOSesRC, ReqRuleFeatsRC, ExclRuleFeatsRC, StrucChangeOS,
+            LeftContextOA and RightContextOA; all are settable here.
+            Everything is resolved before the sub-rule unit of work opens, so
+            a bad argument leaves the rule untouched; the one side effect is
+            that a rule feature missing for a given inflection class / MPR
+            feature is created while resolving.
+
+        Example:
+            >>> rule = project.PhonRules.Create("t-deletion")
+            >>> project.PhonRules.WireRule(rule, input_pattern=[Seg(t)])
+            >>> project.PhonRules.AddSubrule(rule, output_change=[],
+            ...                              left_context=[Seg(i)])
+            >>> project.PhonRules.AddSubrule(rule, output_change=[])
+
+        See Also:
+            WireRule, DeleteSubrule, MoveSubrule, SetSubruleConstraints
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "PhSegmentRule")
+        if not hasattr(rule, "RightHandSidesOS"):
+            raise FP_ParameterError(
+                "Rule has no RightHandSidesOS; not a structural rule type."
+            )
+        count = rule.RightHandSidesOS.Count
+        if index is None:
+            index = count
+        if index < 0 or index > count:
+            raise IndexError(
+                f"index {index!r} out of range: rule has {count} sub-rule(s); "
+                f"use 0..{count}."
+            )
+        rhs_factory = self.__RhsFactory()
+        # Resolve every reference before the bracket opens.
+        poses = self.__CollectPoses(input_poses)
+        req = self.__CollectRuleFeatures(required_features)
+        excl = self.__CollectRuleFeatures(excluded_features)
+
+        with self._TransactionCM("Add phonological sub-rule"):
+            rhs = rhs_factory.Create()
+            # Attach BEFORE further property writes (Phase 2 ownership rule).
+            rule.RightHandSidesOS.Insert(index, rhs)
+            self.__WireRhsSlots(rhs, output_change, left_context,
+                                right_context, replace=False)
+            self.__SetRhsConstraints(rhs, poses, req, excl)
+            return rhs
+
+    @OperationsMethod
+    def SetSubruleConstraints(self, rule_or_hvo, rhs_index, input_poses=None,
+                              required_features=None, excluded_features=None):
+        """
+        Set the parts of speech and rule features of one sub-rule.
+
+        Each argument left as None is unchanged; an empty list clears it.
+
+        Args:
+            rule_or_hvo: The IPhRegularRule (or HVO).
+            rhs_index: Zero-based sub-rule index.
+            input_poses: Parts of speech (objects, HVOs or GUIDs).
+            required_features: Rule features (see ``AddSubrule``).
+            excluded_features: Rule features.
+
+        Raises:
+            FP_ReadOnlyError, FP_NullParameterError, FP_ParameterError,
+            IndexError: as for ``AddSubrule``.
+
+        See Also:
+            AddSubrule, GetOrCreateRuleFeature
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "PhSegmentRule")
+        rhs = self.__RhsAt(rule, rhs_index)
+        poses = None if input_poses is None else self.__CollectPoses(input_poses)
+        req = None if required_features is None else \
+            self.__CollectRuleFeatures(required_features)
+        excl = None if excluded_features is None else \
+            self.__CollectRuleFeatures(excluded_features)
+        with self._TransactionCM("Set phonological sub-rule constraints"):
+            self.__SetRhsConstraints(rhs, poses, req, excl)
+
+    @OperationsMethod
+    def DeleteSubrule(self, rule_or_hvo, rhs_index):
+        """
+        Delete one sub-rule, with the contexts it owns.
+
+        Multi-element contexts park their members in the project-wide
+        ``PhonologicalDataOA.ContextsOS`` pool; those are removed too so the
+        pool does not leak (as ``WireRule`` mode="replace" does, issue #134).
+
+        Raises:
+            FP_ReadOnlyError, FP_NullParameterError, FP_ParameterError: as
+                usual.
+            IndexError: If rhs_index is out of range.
+
+        See Also:
+            AddSubrule, MoveSubrule
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "PhSegmentRule")
+        rhs = self.__RhsAt(rule, rhs_index)
+        with self._TransactionCM("Delete phonological sub-rule"):
+            self.__CleanupSequenceContextMembers(rhs.LeftContextOA)
+            self.__CleanupSequenceContextMembers(rhs.RightContextOA)
+            rule.RightHandSidesOS.RemoveAt(rhs_index)
+
+    @OperationsMethod
+    def MoveSubrule(self, rule_or_hvo, from_index, to_index):
+        """
+        Move a sub-rule so it ends at ``to_index`` (application order matters:
+        HermitCrab uses the first sub-rule that fits).
+
+        Raises:
+            FP_ReadOnlyError, FP_NullParameterError, FP_ParameterError: as
+                usual.
+            IndexError: If either index is out of range.
+
+        See Also:
+            AddSubrule, DeleteSubrule
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(rule_or_hvo, "rule_or_hvo")
+        rule = self._Resolve(rule_or_hvo, "PhSegmentRule")
+        self.__RhsAt(rule, from_index)
+        self.__RhsAt(rule, to_index)
+        if from_index == to_index:
+            return
+        seq = rule.RightHandSidesOS
+        # Same MoveTo convention as BaseOperations.MoveToIndex.
+        dest = to_index + 1 if from_index < to_index else to_index
+        with self._TransactionCM("Move phonological sub-rule"):
+            seq.MoveTo(from_index, from_index, seq, dest)
+
+    @OperationsMethod
+    def GetOrCreateRuleFeature(self, item_or_hvo):
+        """
+        The IPhPhonRuleFeat for an inflection class or MPR feature, created
+        if the project has none yet.
+
+        HCLoader (LoadMprFeatures) accepts a rule feature whose ItemRA is an
+        IMoInflClass or a CmPossibility; this is how a sub-rule's
+        required/excluded features get their objects.
+
+        Args:
+            item_or_hvo: An IPhPhonRuleFeat (returned as is), an IMoInflClass
+                or a CmPossibility (object, HVO or GUID).
+
+        Returns:
+            The IPhPhonRuleFeat, owned by
+            ``PhonologicalDataOA.PhonRuleFeatsOA``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not opened with write enabled
+                and a feature must be created.
+            FP_ParameterError: Unresolvable item, an item of another class,
+                or a project without ``PhonRuleFeatsOA``.
+        """
+        self._ValidateParam(item_or_hvo, "item_or_hvo")
+        feat = self.__RuleFeatureFor(item_or_hvo)
+        return feat
+
+    def __RhsFactory(self):
+        factory = self.project.project.ServiceLocator.GetService(
+            IPhSegRuleRHSFactory
+        )
+        if factory is None:
+            raise FP_ParameterError(
+                "IPhSegRuleRHSFactory service is unavailable; "
+                "cannot create RHS for rule."
+            )
+        return factory
+
+    def __RhsAt(self, rule, rhs_index):
+        rhs_seq = getattr(rule, "RightHandSidesOS", None)
+        count = 0 if rhs_seq is None else rhs_seq.Count
+        if rhs_index < 0 or rhs_index >= count:
+            raise IndexError(
+                f"rhs_index {rhs_index!r} out of range: rule has {count} "
+                f"sub-rule(s)."
+            )
+        return rhs_seq[rhs_index]
+
+    def __CollectPoses(self, poses):
+        return [self._Resolve(p, "PartOfSpeech") for p in (poses or [])]
+
+    def __CollectRuleFeatures(self, items):
+        return [self.__RuleFeatureFor(i) for i in (items or [])]
+
+    def __RuleFeatureFor(self, item):
+        """Resolve to an IPhPhonRuleFeat; find one for an item or create it."""
+        obj = self._Resolve(item, "CmObject")
+        class_name = obj.ClassName
+        if class_name == "PhPhonRuleFeat":
+            return obj
+        if class_name != "MoInflClass" and class_name != "CmPossibility":
+            raise FP_ParameterError(
+                f"Rule feature item must be an IPhPhonRuleFeat, MoInflClass "
+                f"or CmPossibility, got {class_name}."
+            )
+        phon_data = self.project.lp.PhonologicalDataOA
+        feats = None if phon_data is None else phon_data.PhonRuleFeatsOA
+        if feats is None:
+            raise FP_ParameterError(
+                "Project has no PhonologicalDataOA.PhonRuleFeatsOA list; "
+                "cannot hold rule features."
+            )
+        for feat in feats.PossibilitiesOS:
+            target = getattr(feat, "ItemRA", None)
+            if target is not None and target.Guid == obj.Guid:
+                return feat
+        self._EnsureWriteEnabled()
+        factory = self.project.project.ServiceLocator.GetService(
+            IPhPhonRuleFeatFactory
+        )
+        if factory is None:
+            raise FP_ParameterError("IPhPhonRuleFeatFactory service is unavailable.")
+        with self._TransactionCM("Create phonological rule feature"):
+            feat = factory.Create()
+            # Attach before writing properties (ownership-ordering rule).
+            feats.PossibilitiesOS.Add(feat)
+            feat.ItemRA = obj
+            # FLEx lists rule features by their own name; mirror the item's.
+            ws = self.project.project.DefaultAnalWs
+            item_name = best_analysis_text(getattr(obj, "Name", None))
+            if item_name:
+                feat.Name.set_String(ws, TsStringUtils.MakeString(item_name, ws))
+            return feat
+
+    def __SetRhsConstraints(self, rhs, poses, req, excl):
+        """Replace InputPOSesRC / ReqRuleFeatsRC / ExclRuleFeatsRC.
+
+        None leaves a collection alone. Callers have already resolved the
+        arguments (rule features for an inflection class / MPR feature are
+        found or created at that point).
+        """
+        for name, items in (("InputPOSesRC", poses),
+                            ("ReqRuleFeatsRC", req),
+                            ("ExclRuleFeatsRC", excl)):
+            if items is None:
+                continue
+            coll = getattr(rhs, name)
+            with self._TransactionCM(f"Set sub-rule {name}"):
+                coll.Clear()
+                for item in items:
+                    coll.Add(item)
+
+    def __WireRhsSlots(self, rhs, output_change, left_context, right_context,
+                       replace):
+        """Wire one sub-rule's structural change and left/right contexts."""
+        # Callers hold their own bracket; this joins it (nesting-aware, B1).
+        with self._TransactionCM("Wire sub-rule slots"):
+            if replace:
                 self.__ClearSequence(rhs.StrucChangeOS)
                 # For multi-element contexts the members live in
                 # PhPhonData.ContextsOS (the project-wide owner pool) and
@@ -1516,13 +1878,6 @@ class PhonologicalRuleOperations(BaseOperations):
                     rhs.LeftContextOA = None
                 if rhs.RightContextOA is not None:
                     rhs.RightContextOA = None
-
-            # --- Wire input pattern -> rule.StrucDescOS ---
-            if input_pattern:
-                for elem in input_pattern:
-                    ctx = self.__BuildSimpleContext(elem, slot_name="input_pattern")
-                    rule.StrucDescOS.Add(ctx)
-                    self.__PopulateSimpleContext(ctx, elem)
 
             # --- Wire output change -> rhs.StrucChangeOS ---
             if output_change:
