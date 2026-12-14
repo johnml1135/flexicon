@@ -37,6 +37,8 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
+from flexicon.code.Shared.string_utils import normalize_match_key
+
 
 class HermitCrabImportRefusal(Exception):
     """A grammar.xml construct the importer refuses, with its element path."""
@@ -1859,6 +1861,18 @@ class _Parser:
                         'inflection class "%s" and no part of speech to own it '
                         "(unsupported)" % ident)
                 owner[ident] = m.pos[0][0]
+        # InflectionClassCreate refuses a sibling of the same name, case-folded
+        seen = {}
+        texts = dict(m.mpr)
+        for ident in owner:
+            key = (owner[ident], normalize_match_key(texts[ident], casefold=True))
+            if seen.setdefault(key, ident) != ident:
+                raise HermitCrabImportRefusal(
+                    "HermitCrabInput/Language/MorphologicalPhonologicalRuleFeatures",
+                    'inflection classes "%s" and "%s" have the same name ("%s" and "%s", '
+                    'compared without case) under part of speech "%s" (a part of speech '
+                    "holds one class of a name) (unsupported)"
+                    % (seen[key], ident, texts[seen[key]], texts[ident], key[0]))
         m.class_pos = owner
 
     def check_rule_mpr(self, stratum, rule, m):

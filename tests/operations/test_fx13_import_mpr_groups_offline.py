@@ -134,6 +134,33 @@ def test_a_class_on_entries_of_two_parts_of_speech_is_refused(tmp_path):
     assert "belongs to one part of speech" in refusal(tmp_path, root)
 
 
+def _rename_class_b(root, text):
+    root.find(".//MorphologicalPhonologicalRuleFeature[@id='clsB']").text = text
+    return root
+
+
+def test_two_classes_with_one_name_on_one_pos_are_refused_by_name(tmp_path):
+    """InflectionClassCreate rejects a sibling of the same name, case-folded, with a raw
+    FP_ParameterError mid-import; the parse must refuse it by name first (review P2-1)."""
+    # both unused: both default to the first part of speech
+    msg = refusal(tmp_path, _rename_class_b(with_groups(), "classa"))
+    assert "same name" in msg and "ClassA" in msg and "classa" in msg
+    # both carried by entries of one part of speech
+    root = _rename_class_b(_set(with_groups(), ENTRY, ruleFeatures="clsA"), "CLASSA")
+    root.find(".//LexicalEntries").append(ET.fromstring(
+        '<LexicalEntry id="eN2" partOfSpeech="posN" ruleFeatures="clsB"><Allomorphs>'
+        '<Allomorph id="aN2"><PhoneticShape>pa</PhoneticShape></Allomorph></Allomorphs></LexicalEntry>'))
+    assert "same name" in refusal(tmp_path, root)
+
+
+def test_classes_of_one_name_on_two_parts_of_speech_import(tmp_path):
+    root = _rename_class_b(_set(with_groups(), ENTRY, ruleFeatures="clsA"), "classa")
+    root.find(".//LexicalEntries").append(ET.fromstring(
+        '<LexicalEntry id="eV" partOfSpeech="posV" ruleFeatures="clsB"><Allomorphs>'
+        '<Allomorph id="aV"><PhoneticShape>pa</PhoneticShape></Allomorph></Allomorphs></LexicalEntry>'))
+    assert parse(tmp_path, root).class_pos == {"clsA": "posN", "clsB": "posV"}
+
+
 def test_a_variant_type_on_an_entry_is_refused_with_the_hcloader_reason(tmp_path):
     msg = refusal(tmp_path, _set(with_groups(), ENTRY, ruleFeatures="typI"))
     assert "an inflectional variant type" in msg and "782-795" in msg
