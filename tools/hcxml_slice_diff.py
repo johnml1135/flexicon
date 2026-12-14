@@ -411,7 +411,7 @@ def _compound_facts(root, grammar):
                 out.insert(1, "'+'")             # HCLoader always writes the boundary
             shape.append("head=%s nonhead=%s out=%s outMPR=%s" % (
                 member(h), member(n), " ".join(out),
-                sub.find("MorphologicalOutput").get("MPRFeatures") or "-"))
+                names(mpr, sub.find("MorphologicalOutput").get("MPRFeatures")) or "-"))
         facts.append("compound|%s|head=%s|nonhead=%s|out=%s|headprod=%s|nonheadprod=%s|cap=%s|%s" % (
             (r.findtext("Name") or "").strip(), pos.get(r.get("headPartsOfSpeech"), "-"),
             pos.get(r.get("nonHeadPartsOfSpeech"), "-"), pos.get(r.get("outputPartOfSpeech"), "-"),
