@@ -29,6 +29,7 @@ the CLI also prints each `unmapped` entry to stderr as `NOTE unmapped: ...`.
 | Head features (fx-11) | `HeadFeatures`: symbolic features as closed features of the syntactic feature system (`MsFeatureSystemOA`), complex features as complex features; see below |
 | Head feature structures (fx-11) | entry `AssignedHeadFeatures`, derivational rule `RequiredHeadFeatures` / `OutputHeadFeatures`, slotted rule `RequiredHeadFeatures`, affix subrule `RequiredHeadFeatures`; see below |
 | Stem names (fx-11) | `StemNames` with one region per `Region/AssignedHeadFeatures`, an allomorph's `stemName`, a derivational rule's `requiredStemName`; see below |
+| Compound rules (fx-12) | endocentric (head first or last) and exocentric rules, with member parts of speech, member exception features, result part of speech, repeat limit and `isActive`; see below |
 | Affix templates and slots | prefix slots outermost first |
 | Derivational affixes | unslotted rules listed by the stratum; need a required POS |
 | Stem entries | allomorphs, required environments, gloss or morpheme id |
@@ -40,7 +41,7 @@ the CLI also prints each `unmapped` entry to stderr as `NOTE unmapped: ...`.
 Strata layouts beyond one main stratum (HCLoader strata defect), Clitics strata, metathesis
 rules, optional or iterated contexts in phonological rules, a circumfix output (one input
 part, insert-copy-insert; HCLoader reads a circumfix from an entry's prefix and suffix
-allomorphs, not from a process), an affix process with an environment, realizational and compounding rules,
+allomorphs, not from a process), an affix process with an environment, realizational rules,
 foot features (everywhere), families, `partial`, `isCliticRule`, `requiredStemName` on a slotted rule or naming a stem name of another part of speech (see below), `multipleApplication != 1`,
 excluded MPR features, `type="require"` co-occurrence, inactive objects (`isActive="no"` anywhere
 except a co-occurrence rule, which becomes Disabled),
@@ -161,11 +162,91 @@ complex-feature type declarations (refused or not written). It is calibrated off
 each of which must produce a diff (wrong owner of a required, output, entry, subrule, allomorph and stem-name fact; swapped entry structures; changed values, regions,
 names, parts of speech, symbols and features).
 
+## Compound rules (fx-12)
+
+Authored with the fx-06 API (`MorphRuleOperations.CreateCompoundRule`). HCLoader never reads the
+grammar's compounding subrule: it builds one of its own, a head and a non-head member that are each
+"one or more of anything" (`Any+`), and an output that is the two members in order with one `+`
+boundary between them (HCLoader.cs 1947-1959, 2008-2020, 2024-2049). So the only choices a
+FieldWorks project can make are the rule's part-of-speech and restriction settings, the head side
+and the repeat limit; the importer maps exactly those and refuses a subrule that says more.
+
+| grammar.xml | flexicon | HCLoader reads it as |
+|---|---|---|
+| a `CompoundingRule` | `CreateCompoundRule(endocentric=True)` (`IMoEndoCompound`) | `LoadEndoCompoundingRule` (1891-1960) |
+| two adjacent rules, same name, mirrored members and restrictions, same output, no cap | `CreateCompoundRule(endocentric=False)` (`IMoExoCompound`) | `LoadExoCompoundingRule` (1971-2049): the right member heads the first rule, the left the second |
+| output copies the non-head, then the head | `head_last=True`: the head is the right member | `HeadLast` (1896-1919, 1955-1957) |
+| output copies the head, then the non-head | `head_last=False`: the head is the left member | the else branch (1908-1919) |
+| `headPartsOfSpeech` / `nonHeadPartsOfSpeech` | the left or right MSA's part of speech, by the head side | `RequiredSyntacticFeatureStruct`, `PartOfSpeechRA` (1899-1913, 1974-1979) |
+| `outputPartOfSpeech` | the overriding MSA (endo) or the to-MSA (exo) | the output structure (1923-1924, 1982-1983) |
+| `headProdRestrictionsMprFeatures` / `nonHeadProdRestrictionsMprFeatures` | the head / non-head member's exception features (`head_prod_restrictions`, `nonhead_prod_restrictions`) | `HeadProdRestrictionsMprFeatures` and `NonHead...` from `ProdRestrictRC` (1903-1917, 1987-1990) |
+| `multipleApplication` 2 to 9, endocentric only | `ParserParameters` `CompoundRules` entry keyed by the rule's guid | `MaxApplicationCount` (1944-1945); an exocentric rule never reads one |
+| `isActive="no"` | `SetDisabled`; noted in `unmapped` | HCLoader skips a disabled rule (254-263), so the rule is invisible in the projection |
+| an inserted `+` between the copies, or none | not stored | HCLoader always inserts `+` (1956, 2017, 2044) |
+
+**Linker and output restrictions.** `LinkerOA` is never read (HCLoader always writes `+`) and
+`ToProdRestrict`-style output restrictions are never set, so no grammar.xml construct maps to
+either; flexicon's `SetLinker` is not called, and `outputProdRestrictionsMprFeatures` is refused.
+
+**HCLoader's default compounding rules.** HCLoader adds two POS-less rules ("Default Left Head
+Compounding", "Default Right Head Compounding") only when the project has NO compound rule and
+`NoDefaultCompounding` is unset (HCLoader.cs 248-250). The importer always sets `NoDefaultCompounding`
+(`build_parameters`), so a grammar with no compound rule gets none, and a grammar that spells
+default-shaped rules (fpc `edge-cases/fieldworks-default-compounding`) gets exactly those, as authored
+rules; a disabled rule still counts toward "has a compound rule". The slice check below holds the
+projection to the grammar's exact rule multiset on both sides, so a default rule that slipped in is a
+difference.
+
+Refused, each by element path: more than one part of speech on a member or the result (an MSA holds
+one); an unknown part of speech or exception feature; `multipleApplication="0"` or above 9 (the dialog
+accepts 1 to 9) and any cap that would need an exocentric rule to keep one; `blockable="false"`;
+subcategorization attributes and overrides, foot features, `HeadRequiredHeadFeatures`,
+`NonHeadRequiredHeadFeatures` and `OutputHeadFeatures` (a compound reads parts of speech and
+exception features only; fpc `fieldworks-cannot-say` row 24), `outputProdRestrictionsMprFeatures`,
+`outputObligatoryFeatures`; `MPRFeatures` on the output (it would be the result inflection class, and
+the importer has no inflection classes); `requiredMPRFeatures`/`excludedMPRFeatures` on the head
+input (row 10); a subrule other than exactly one, with variables, an inactive one; a member that is
+not one featureless "one or more" run (a grammar.xml FieldWorks wrote also wraps each member in
+HCLoader's own optional null-boundary runs, `PrefixNull` first and `SuffixNull` last, cs 2330-2353:
+exactly those two, each an optional run of the null boundary then the morpheme boundary, or the
+reverse, are accepted and dropped; any other optional boundary run is refused); an output that is not the head and non-head once each with at
+most one inserted `+` (any other inserted text is fpc row 30); a rule not listed in the stratum, or
+listed in an ordered stratum; a compound rule named by a slot or a co-occurrence rule.
+
+**Known limits (review P3).** An author who wrote two same-name mirrored endocentric rules gets one
+`IMoExoCompound` (one rule object and `CRuleID`, not two); the projection is identical. The live
+tests reach an exocentric pair and a disabled rule only through synthetic grammars: no importable fpc
+grammar has either. The live re-import test (`test_a_projection_hcloader_wrote_re_imports_...`)
+imports a compound grammar, re-imports its HCLoader projection (null-boundary runs round every
+member; the projection's derived `lexEntryInflTypes` group, empty Clitics stratum and `Properties`
+blocks are removed first, since the importer refuses them for reasons outside compounding) and holds
+the second projection's compound slice equal to the first. A whole FieldWorks-written grammar.xml
+still refuses in those other places.
+
+An exocentric pair and two endocentric rules that mirror each other load identically; the importer
+reads a same-name mirrored adjacent pair as one `IMoExoCompound` and anything else as endocentric
+rules, so a pair of mirrored rules with different names stays two `IMoEndoCompound`s.
+
+**No witness.** No fpc grammar that has a compound rule has a FieldWorks witness (the PanGloss
+`author` cannot write one), so these are verified by a slice check, not a whole-project comparison:
+`tools/hcxml_slice_diff.py` (`diff_compound`, `diff_all`) compares each compound rule of the
+grammar.xml with those of the HCLoader projection as a multiset keyed by the rule's name and facts
+(head and non-head part of speech, output part of speech, head and non-head restrictions, repeat
+limit, member shape, output order and boundary text), after dropping HCLoader's null-boundary runs (only the first and last run of a member, shaped null then morpheme boundary and the reverse, by the table's own boundary ids) and a disabled rule from the grammar
+side and adding the `+` HCLoader always writes. It does **not** compare: stratum or rule order; the
+grammar's own `+` (a grammar that omits it compares as if it had it, as HCLoader writes it either
+way); the linker; whether FieldWorks' own parser and UI agree. It is calibrated offline by
+`test_fx12_hcxml_compound_slice_diff.py`: 36 mutations of a faithful projection (head side flipped,
+a part of speech or restriction changed, moved to another rule or swapped, repeat limit changed,
+rule renamed, dropped or duplicated, half of an exocentric rule dropped, a default rule slipped in,
+boundary changed, an extra, misplaced, wrong-order or wrong-marker null-boundary run, member narrowed, a stray output MPR, a second subrule), each of which must produce a
+diff.
+
 ## Not yet
 
 Circumfixes (the one witnessed grammar with one, `adhoc-prohibition-affix-environment-copies`, is a
 cross product of prefix and suffix allomorphs of a circumfix entry, a different mechanism from a
-process), compound rules (fx-06, including the head and non-head required head features of a compounding rule), metathesis,
+process), metathesis,
 strata layout, `ILexEntryInflType` inflection features.
 
 Every attribute the DTD allows on a covered element is either read, mapped, or refused by named
