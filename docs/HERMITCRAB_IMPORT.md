@@ -206,9 +206,22 @@ exception features only; fpc `fieldworks-cannot-say` row 24), `outputProdRestric
 `outputObligatoryFeatures`; `MPRFeatures` on the output (it would be the result inflection class, and
 the importer has no inflection classes); `requiredMPRFeatures`/`excludedMPRFeatures` on the head
 input (row 10); a subrule other than exactly one, with variables, an inactive one; a member that is
-not one featureless "one or more" run; an output that is not the head and non-head once each with at
+not one featureless "one or more" run (a grammar.xml FieldWorks wrote also wraps each member in
+HCLoader's own optional null-boundary runs, `PrefixNull` first and `SuffixNull` last, cs 2330-2353:
+exactly those two, each an optional run of the null boundary then the morpheme boundary, or the
+reverse, are accepted and dropped; any other optional boundary run is refused); an output that is not the head and non-head once each with at
 most one inserted `+` (any other inserted text is fpc row 30); a rule not listed in the stratum, or
 listed in an ordered stratum; a compound rule named by a slot or a co-occurrence rule.
+
+**Known limits (review P3).** An author who wrote two same-name mirrored endocentric rules gets one
+`IMoExoCompound` (one rule object and `CRuleID`, not two); the projection is identical. The live
+tests reach an exocentric pair and a disabled rule only through synthetic grammars: no importable fpc
+grammar has either. The live re-import test (`test_a_projection_hcloader_wrote_re_imports_...`)
+imports a compound grammar, re-imports its HCLoader projection (null-boundary runs round every
+member; the projection's derived `lexEntryInflTypes` group, empty Clitics stratum and `Properties`
+blocks are removed first, since the importer refuses them for reasons outside compounding) and holds
+the second projection's compound slice equal to the first. A whole FieldWorks-written grammar.xml
+still refuses in those other places.
 
 An exocentric pair and two endocentric rules that mirror each other load identically; the importer
 reads a same-name mirrored adjacent pair as one `IMoExoCompound` and anything else as endocentric
@@ -219,14 +232,14 @@ rules, so a pair of mirrored rules with different names stays two `IMoEndoCompou
 `tools/hcxml_slice_diff.py` (`diff_compound`, `diff_all`) compares each compound rule of the
 grammar.xml with those of the HCLoader projection as a multiset keyed by the rule's name and facts
 (head and non-head part of speech, output part of speech, head and non-head restrictions, repeat
-limit, member shape, output order and boundary text), after dropping a disabled rule from the grammar
+limit, member shape, output order and boundary text), after dropping HCLoader's null-boundary runs (only the first and last run of a member, shaped null then morpheme boundary and the reverse, by the table's own boundary ids) and a disabled rule from the grammar
 side and adding the `+` HCLoader always writes. It does **not** compare: stratum or rule order; the
 grammar's own `+` (a grammar that omits it compares as if it had it, as HCLoader writes it either
 way); the linker; whether FieldWorks' own parser and UI agree. It is calibrated offline by
-`test_fx12_hcxml_compound_slice_diff.py`: 30 mutations of a faithful projection (head side flipped,
+`test_fx12_hcxml_compound_slice_diff.py`: 36 mutations of a faithful projection (head side flipped,
 a part of speech or restriction changed, moved to another rule or swapped, repeat limit changed,
 rule renamed, dropped or duplicated, half of an exocentric rule dropped, a default rule slipped in,
-boundary changed, member narrowed, a stray output MPR, a second subrule), each of which must produce a
+boundary changed, an extra, misplaced, wrong-order or wrong-marker null-boundary run, member narrowed, a stray output MPR, a second subrule), each of which must produce a
 diff.
 
 ## Not yet
