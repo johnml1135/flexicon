@@ -286,6 +286,44 @@ class TestContractStability:
 # ============================================================
 
 
+_FIELDWORKS_APP_TYPE_NAMES = frozenset(
+    {
+        "ChooseLangProjectDialog",
+        "FwAppArgs",
+        "FwDirectoryFinder",
+        "FwLcmUI",
+        "FwRegistryHelper",
+        "FwUtils",
+        "ProgressDialogWithTask",
+        "ProjectId",
+        "StartupException",
+        "ThreadHelper",
+        "VersionInfoProvider",
+    }
+)
+
+
+def _without_fieldworks_app_types(contract):
+    """
+    Copy of ``contract`` minus the FieldWorks *application* types
+    (``SIL.FieldWorks.*``: FwUtils, ProjectId, FwAppArgs, ...).
+
+    Those live in FieldWorks' own assemblies, not in liblcm, and flexicon only
+    imports them on Windows. The Linux runtime (net8 SIL.LCModel, no
+    FieldWorks) legitimately lacks them, so the live check must not demand
+    them there.
+    """
+    import copy
+
+    c = copy.deepcopy(contract)
+    fw = {n for ns, names in c["imports"].items() if ns.startswith("SIL.FieldWorks") for n in names}
+    c["imports"] = {ns: names for ns, names in c["imports"].items() if not ns.startswith("SIL.FieldWorks")}
+    c["type_usage"] = {k: v for k, v in c["type_usage"].items() if k not in fw}
+    for key in ("factories", "repositories", "interfaces", "classes"):
+        c[key] = [x for x in c[key] if not (isinstance(x, str) and x in fw)]
+    return c
+
+
 @requires_liblcm
 class TestLiveContractVerification:
     """
@@ -296,8 +334,11 @@ class TestLiveContractVerification:
     @pytest.fixture(scope="class")
     def liblcm_snapshot(self, expected_contract):
         """Generate a live snapshot from installed liblcm."""
+        import sys
         from tests.contract.generate_lcm_snapshot import generate_snapshot
 
+        if sys.platform != "win32":
+            expected_contract = _without_fieldworks_app_types(expected_contract)
         return generate_snapshot(expected_contract)
 
     def test_all_types_found(self, liblcm_snapshot):
@@ -311,8 +352,11 @@ class TestLiveContractVerification:
         """
         Every property/method flexicon uses should exist on the type.
         """
+        import sys
         from tests.contract.compare_contracts import compare
 
+        if sys.platform != "win32":
+            expected_contract = _without_fieldworks_app_types(expected_contract)
         report = compare(expected_contract, liblcm_snapshot)
 
         missing = report["missing_members"]
@@ -322,8 +366,11 @@ class TestLiveContractVerification:
 
     def test_compatibility_score(self, expected_contract, liblcm_snapshot):
         """Compatibility score should be 100%."""
+        import sys
         from tests.contract.compare_contracts import compare
 
+        if sys.platform != "win32":
+            expected_contract = _without_fieldworks_app_types(expected_contract)
         report = compare(expected_contract, liblcm_snapshot)
         score = report["summary"]["compatibility_score"]
         assert score == 100.0, f"Compatibility score: {score}% (expected 100%)"
@@ -361,6 +408,21 @@ class TestLiveRegressionCheck:
         """
         from tests.contract.compare_contracts import compare_snapshots
 
+        import sys
+
+        if sys.platform != "win32":
+            # The baseline was taken on Windows with FieldWorks installed; its
+            # FieldWorks-application types (FwUtils, ProjectId, ...) do not
+            # exist in the Linux net8 LCM runtime by design.
+            fw = {
+                n
+                for n in baseline_snapshot.get("types", {})
+                if n in _FIELDWORKS_APP_TYPE_NAMES
+            }
+            baseline_snapshot = dict(baseline_snapshot)
+            baseline_snapshot["types"] = {
+                k: v for k, v in baseline_snapshot["types"].items() if k not in fw
+            }
         report = compare_snapshots(baseline_snapshot, liblcm_snapshot)
 
         regressions = report["regressions"]

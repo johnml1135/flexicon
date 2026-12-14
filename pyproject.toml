@@ -33,6 +33,7 @@ classifiers = [
     "Topic :: Text Processing :: Linguistic",
     "Topic :: Database",
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
 ]
 dependencies = [
     # pythonnet 3.1.0 is the first release supporting Python 3.14.

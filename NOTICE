@@ -30,3 +30,15 @@ Compatibility
 The legacy `flexlibs2` import name is preserved as a deprecated alias that
 maps onto `flexicon`, so existing FlexTools / FlexTrans scripts continue to
 work. The `flexlibs2` alias will be removed in flexicon v5.0.0.
+
+Linux runtime (optional, built by scripts/linux/publish-lcm.sh)
+---------------------------------------------------------------
+
+The Linux runtime directory redistributes third-party components; their
+licence texts are copied to its LICENSES/ directory.
+
+    SIL ICU 70 (libicu70-fw)        ICU licence and Unicode licences
+    SIL.LCModel, SIL.Core,          MIT as declared by their NuGet packages;
+    SIL.WritingSystems, icu.net     upstream liblcm is LGPL-2.1
+
+See docs/LINUX.md, "Licences".

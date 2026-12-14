@@ -51,6 +51,14 @@ the registry, must be an existing directory containing ``SIL.LCModel.dll``
 and ``FwUtils.dll`` (and ``FieldWorks.exe``), and raises a clear error
 otherwise. When unset or blank the registry is used.
 
+Linux
+-----
+
+flexicon also runs on Linux, without a FieldWorks install, on pythonnet's
+CoreCLR with the net8 build of SIL.LCModel. Build the runtime directory with
+``scripts/linux/publish-lcm.sh`` and point ``FLEXICON_LCM_DIR`` at it. Setup,
+what is and is not available, and the smoke test are in ``docs/LINUX.md``.
+
 Documentation
 -------------
 Full API documentation is published at https://flexicon.langtech.cloud.

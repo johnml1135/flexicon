@@ -18,6 +18,15 @@ import platform
 import glob
 import shutil
 
+_IS_WINDOWS = sys.platform == "win32"
+
+if not _IS_WINDOWS:
+    # Linux runs the net8 SIL.LCModel on CoreCLR. pythonnet must be told to
+    # use CoreCLR before the first `import clr` (see FLExLinuxRuntime).
+    from . import FLExLinuxRuntime
+
+    FLExLinuxRuntime.load_coreclr()
+
 import clr
 import System
 
@@ -25,7 +34,9 @@ clr.AddReference("System.Data")
 
 from System import Environment
 from System.Reflection import Assembly
-from Microsoft.Win32 import Registry, RegistryKey
+
+if _IS_WINDOWS:
+    from Microsoft.Win32 import Registry, RegistryKey
 
 import logging
 
@@ -141,12 +152,42 @@ def GetFWDirOverride():
     return os.path.abspath(value)
 
 
+def _InitialiseLinuxGlobals():
+    """
+    Linux: there is no FieldWorks install and no registry. FWCodeDir is the
+    FLEXICON_LCM_DIR holding the net8 LCM assemblies; the versions come from
+    the SIL.LCModel assembly itself.
+    """
+    global FWCodeDir
+    global FWProjectsDir
+    global FWExecutable
+    global FWShortVersion
+    global FWLongVersion
+
+    FWCodeDir = FLExLinuxRuntime.add_assemblies()
+    FWProjectsDir = FLExLinuxRuntime.GetProjectsDir()
+    FWExecutable = None  # FieldWorks itself is not part of the Linux runtime
+
+    from SIL.LCModel import LcmCache
+
+    FWShortVersion = FLExLinuxRuntime.assembly_version(LcmCache)
+    FWLongVersion = "SIL.LCModel %s (net8, CoreCLR)" % FWShortVersion
+
+    logger.info("Linux LCM runtime: FWCodeDir = %s" % FWCodeDir)
+    logger.info("FWProjectsDir = %s" % FWProjectsDir)
+    logger.info("FWShortVersion = %s" % FWShortVersion)
+
+
 def InitialiseFWGlobals():
     global FWCodeDir
     global FWProjectsDir
     global FWExecutable
     global FWShortVersion
     global FWLongVersion
+
+    if not _IS_WINDOWS:
+        _InitialiseLinuxGlobals()
+        return
 
     overrideDir = GetFWDirOverride()  # raises on an invalid override
 
