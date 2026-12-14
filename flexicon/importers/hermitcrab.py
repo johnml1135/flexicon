@@ -123,10 +123,45 @@ class _Importer:
                 val = self.p.PhonFeatures.CreateValue(feat, text, text)
                 self.sym[sid] = val
                 self.note(sid, val, "FsSymFeatVal")
+        # Each MPR feature is the FieldWorks object HCLoader derives it from, by its group:
+        # an exception feature (ProdRestrict), an inflection class, or an inflectional
+        # variant type (HCLoader.cs 181-205).
+        self.build_infl_types()
         for ident, text in self.m.mpr:
-            feat = self.p.InflectionFeatures.ExceptionFeatureCreate(text)
+            kind = self.m.mpr_kind[ident]
+            if kind == "exception":
+                feat = self.p.InflectionFeatures.ExceptionFeatureCreate(text)
+                self.note(ident, feat, "ProdRestrict")
+            elif kind == "class":
+                feat = self.p.InflectionFeatures.InflectionClassCreate(
+                    text, pos=self.pos[self.m.class_pos[ident]])
+                self.p.InflectionFeatures.InflectionClassSetAbbreviation(feat, text)
+                self.note(ident, feat, "MoInflClass")
+            else:
+                feat = self.infl_type[text]
+                self.note(ident, feat, "LexEntryInflType")
             self.mpr[ident] = feat
-            self.note(ident, feat, "ProdRestrict")
+
+    def build_infl_types(self):
+        """The variant types HCLoader turns into the ``lexEntryInflTypes`` group (cs 201-205).
+        Every FieldWorks project starts with three (Irregular, Past, Plural), so a grammar that
+        has no such group keeps them (a witness holds them too); one that has the group gets
+        exactly its types: a default of the same name is reused, any other is deleted, and a
+        missing one is created."""
+        self.infl_type = {}
+        wanted = [t for i, t in self.m.mpr if self.m.mpr_kind[i] == "infltype"]
+        if not wanted:
+            return
+        V = self.p.Variants
+        have = {}
+        for t in list(V.GetAllTypes()):
+            if getattr(t, "ClassName", None) == "LexEntryInflType":
+                have[V.GetTypeName(t)] = t
+        for name, t in have.items():
+            if name not in wanted:
+                V.DeleteType(t)
+        for name in wanted:
+            self.infl_type[name] = have.get(name) or V.CreateInflType(name)
 
     # --------------------------------------------------- head features, stem names
     def build_head_features(self):
@@ -352,6 +387,17 @@ class _Importer:
                 msa = self.p.MSA.CreateInflAff(sense, pos, self.slots.get(rule.id))
             for mid in subs[0].required_mpr:
                 self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "from")
+            if rule.derivational:
+                # a derivational MSA holds one From and one To class and the To exception
+                # features, shared by every allomorph (HCLoader.cs 995-1007)
+                if subs[0].required_classes:
+                    self.p.MSA.SetDerivInflectionClass(
+                        msa, self.mpr[subs[0].required_classes[0]], "from")
+                for mid in subs[0].out_mpr:
+                    if self.m.mpr_kind[mid] == "class":
+                        self.p.MSA.SetDerivInflectionClass(msa, self.mpr[mid], "to")
+                    else:
+                        self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "to")
             self.rule_head_features(rule, msa)
             self.msa[rule.id] = msa
             if rule.is_process:
@@ -385,6 +431,18 @@ class _Importer:
                 self.allo[s.id] = form
             self.note(rule.id, entry, "LexEntry")
             self.note(subs[-1].id, lexeme, "MoAffixAllomorph")
+        self.attach_allomorph_classes()
+
+    def attach_allomorph_classes(self):
+        """The inflection classes an inflectional affix's allomorphs need: each form's own
+        InflectionClassesRC (HCLoader.cs 1145, 1163-1172; read for an inflectional MSA only,
+        a derivational one takes its From class from the MSA, see build_affix_rules)."""
+        for rule in self.m.morph_rules.values():
+            if rule.derivational:
+                continue
+            for s in rule.subrules:
+                for c in s.required_classes:
+                    self.p.Allomorphs.AddInflectionClass(self.allo[s.id], self.mpr[c])
 
     def rule_head_features(self, rule, msa):
         """RequiredHeadFeatures / OutputHeadFeatures / requiredStemName of a rule, in the
@@ -425,6 +483,8 @@ class _Importer:
             msa = self.p.MSA.CreateStem(sense, self.pos.get(e.pos_id))
             for mid in e.mpr_ids:
                 self.p.MSA.AddExceptionFeature(msa, self.mpr[mid], "from")
+            if e.infl_class is not None:
+                self.p.MSA.SetInflectionClass(msa, self.mpr[e.infl_class])
             if e.assigned_head:
                 self.p.MSA.SetStemFeatures(msa, self.head_spec(e.assigned_head))
             self.msa[e.id] = msa
@@ -492,6 +552,10 @@ class _Importer:
                 kind = "MoEndoCompound"
                 if c.max_apps != 1:
                     self.max_apps[str(rule.Guid)] = c.max_apps
+            if c.out_class is not None:
+                # the output MSA's inflection class, written as the compound's output MPR
+                # feature (HCLoader.cs 1949-1950, 2011, 2038)
+                P.SetCompoundMsa(rule, "result", inflection_class=self.mpr[c.out_class])
             if not c.active:
                 P.SetDisabled(rule, True)
             for i in c.ids:

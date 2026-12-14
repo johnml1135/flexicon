@@ -51,7 +51,7 @@ def as_projection(g):
     for el in list(p.iter("MorphologicalRule")) + list(p.iter("LexicalEntry")):
         if el.find("Gloss") is None:
             ET.SubElement(el, "Gloss").text = el.findtext("MorphemeId") or el.get("id")
-    return p
+    return rich.add_default_infl_types(p)
 
 
 def files(tmp_path, mutate=None):

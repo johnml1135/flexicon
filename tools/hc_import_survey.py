@@ -93,7 +93,7 @@ def survey_one(fpc_dir, hc_dll, rel, work):
     except Exception as e:  # noqa: BLE001
         return "failed", "slice compare: %s" % str(e).strip().splitlines()[0]
     if sd:
-        return "differ", "slice (process / head feature / stem name / compound rule) differs from grammar.xml: %d lines" % len(sd)
+        return "differ", "slice (process / head feature / stem name / compound rule / MPR group) differs from grammar.xml: %d lines" % len(sd)
     return "identical", ""
 
 
@@ -134,19 +134,22 @@ def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
         nproc = hcxml_slice_diff.count(os.path.join(gdir, "grammar.xml"))
         nhead = hcxml_slice_diff.count_head(os.path.join(gdir, "grammar.xml"))
         ncomp = hcxml_slice_diff.count_compound(os.path.join(gdir, "grammar.xml"))
+        nmpr = hcxml_slice_diff.count_mpr(os.path.join(gdir, "grammar.xml"))
     except Exception as e:  # noqa: BLE001
         return "failed", "hc-project/compare: %s" % str(e).strip().splitlines()[0]
     finally:                      # the imported project goes whatever happened
         shutil.rmtree(os.path.join(projects, name), ignore_errors=True)
     diag = line.rsplit("diagnostics=", 1)[-1].split()[0] if "diagnostics=" in line else "?"
     if sd:
-        return "differ", "slice (process / head feature / stem name / compound rule) differs from grammar.xml: %d lines" % len(sd)
+        return "differ", "slice (process / head feature / stem name / compound rule / MPR group) differs from grammar.xml: %d lines" % len(sd)
     if diag != "0":
         return "loaddiag", "diagnostics=%s" % diag
     return "imported", "; ".join(x for x in (
         "%d process subrules equal grammar.xml" % nproc if nproc else "",
         "%d head-feature/stem-name constructs equal grammar.xml" % nhead if nhead else "",
-        "%d compound rules equal grammar.xml" % ncomp if ncomp else "") if x)
+        "%d compound rules equal grammar.xml" % ncomp if ncomp else "",
+        "%d MPR features, their groups and use sites equal grammar.xml" % nmpr if nmpr else "")
+        if x)
 
 
 def main(argv=None):

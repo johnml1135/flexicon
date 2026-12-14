@@ -18,6 +18,7 @@ from ..BaseOperations import BaseOperations, OperationsMethod, wrap_enumerable
 from SIL.LCModel import (
     ILexEntry,  # kept for liblcm contract scan
     ILexEntryInflType,  # kept for liblcm contract scan
+    ILexEntryInflTypeFactory,
     ILexEntryRef,  # kept for liblcm contract scan
     ILexEntryRefFactory,
     ILexEntryType,
@@ -187,6 +188,86 @@ class VariantOperations(BaseOperations):
             if vtype.SubPossibilitiesOS.Count > 0:
                 for subtype in vtype.SubPossibilitiesOS:
                     yield concrete(subtype)
+
+    @OperationsMethod
+    def CreateInflType(self, name, abbreviation=None, wsHandle=None):
+        """
+        Create an inflectional variant type (``ILexEntryInflType``) in the variant
+        entry types list.
+
+        HCLoader turns every ``LexEntryInflType`` of a project into an MPR feature of
+        the group ``lexEntryInflTypes`` (HCLoader.cs 201-205), named by the type's
+        short name, so creating one is how that feature comes to exist.
+
+        Args:
+            name (str): The type's name (analysis writing system).
+            abbreviation (str, optional): Its abbreviation; defaults to ``name``.
+            wsHandle (int, optional): Writing system handle; default analysis.
+
+        Returns:
+            ILexEntryInflType: The new type.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``name`` is None.
+            FP_ParameterError: If ``name`` is empty or a type of that name exists.
+
+        Example:
+            >>> irregular = project.Variants.CreateInflType("Irregular Plural")
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(name, "name")
+        if not name or not name.strip():
+            raise FP_ParameterError("Name cannot be empty")
+        if self.FindType(name) is not None:
+            raise FP_ParameterError(f"A variant type named '{name}' already exists")
+        ws = self.__WSHandle(wsHandle)
+        types = self.project.lp.LexDbOA.VariantEntryTypesOA
+        with self._TransactionCM(f"Create inflectional variant type '{name}'"):
+            factory = self.project.project.ServiceLocator.GetService(ILexEntryInflTypeFactory)
+            new_type = factory.Create()
+            types.PossibilitiesOS.Add(new_type)
+            new_type.Name.set_String(ws, TsStringUtils.MakeString(name, ws))
+            new_type.Abbreviation.set_String(
+                ws, TsStringUtils.MakeString(abbreviation or name, ws))
+            return new_type
+
+    @OperationsMethod
+    def DeleteType(self, variant_type):
+        """
+        Delete a variant type (and any subtypes it owns) from the variant entry types list.
+
+        Args:
+            variant_type: The ``ILexEntryType`` (or ``ILexEntryInflType``) to delete.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``variant_type`` is None.
+            FP_ParameterError: If an entry reference still uses the type or one of its
+                subtypes (nothing is deleted).
+
+        Example:
+            >>> project.Variants.DeleteType(project.Variants.FindType("Plural Variant"))
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(variant_type, "variant_type")
+        vtype = concrete(variant_type)
+        doomed = [vtype] + [concrete(x) for x in vtype.SubPossibilitiesOS]
+        for t in doomed:
+            for ref in self.project.lp.LexDbOA.Entries:
+                for er in ref.EntryRefsOS:
+                    if self._Members(er, "VariantEntryTypesRS").contains(t):
+                        raise FP_ParameterError(
+                            "The variant type is still used by an entry; "
+                            "remove it from the entry first.")
+        owner = vtype.Owner
+        if hasattr(owner, "SubPossibilitiesOS"):       # a subtype: its owner is a type
+            seq = self._Members(owner, "SubPossibilitiesOS")
+        else:                                          # a top-level type: its owner is the list
+            seq = self._Members(owner, "PossibilitiesOS")
+        member = seq.require(vtype)
+        with self._TransactionCM("Delete variant type"):
+            seq.remove(member)
 
     @OperationsMethod
     def FindType(self, name):

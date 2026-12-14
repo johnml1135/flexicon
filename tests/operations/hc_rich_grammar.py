@@ -153,3 +153,21 @@ def mutated(root, xpath, attr=None, value=None, remove=False):
     else:
         el.set(attr, value)
     return r
+
+
+def add_default_infl_types(root):
+    """HCLoader's projection of any FieldWorks project: the three default inflectional variant
+    types are MPR features of the group "lexEntryInflTypes" (fx-13), unless the grammar lists it."""
+    import xml.etree.ElementTree as ET
+    box = root.find(".//MorphologicalPhonologicalRuleFeatures")
+    if box is None or any(g.findtext("Name") == "lexEntryInflTypes"
+                          for g in box.findall("MorphologicalPhonologicalRuleFeatureGroup")):
+        return root
+    ids = []
+    for i, n in enumerate(("Irregular Inflectional Variant", "Past Variant", "Plural Variant")):
+        ET.SubElement(box, "MorphologicalPhonologicalRuleFeature", {"id": "dflt%d" % i}).text = n
+        ids.append("dflt%d" % i)
+    g = ET.SubElement(box, "MorphologicalPhonologicalRuleFeatureGroup",
+                      {"matchType": "all", "features": " ".join(ids)})
+    ET.SubElement(g, "Name").text = "lexEntryInflTypes"
+    return root

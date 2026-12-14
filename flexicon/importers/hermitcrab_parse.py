@@ -37,6 +37,8 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
+from flexicon.code.Shared.string_utils import normalize_match_key
+
 
 class HermitCrabImportRefusal(Exception):
     """A grammar.xml construct the importer refuses, with its element path."""
@@ -201,6 +203,8 @@ class Subrule:
     environments: list
     process: Process = None
     required_head: list = field(default_factory=list)   # RequiredHeadFeatures fs (affix allomorph)
+    required_classes: list = field(default_factory=list)  # inflection classes the allomorph needs
+    out_mpr: list = field(default_factory=list)           # MorphologicalOutput MPRFeatures
 
 
 @dataclass
@@ -245,6 +249,7 @@ class CompoundRule:
     result_pos: str = None     # the overriding MSA (endo) or the to-MSA (exo)
     left_mpr: list = field(default_factory=list)
     right_mpr: list = field(default_factory=list)
+    out_class: str = None      # the output MSA's inflection class (an MPR feature id, cs 1949-1950)
     max_apps: int = 1          # endocentric only (HCLoader.cs 1944)
     active: bool = True
     boundary: bool = False     # the grammar spelled the "+" HCLoader writes between the members
@@ -269,6 +274,7 @@ class _RawCompound:
     cap: int
     active: bool
     boundary: bool
+    out_class: str = None
 
 
 @dataclass
@@ -303,6 +309,7 @@ class Entry:
     allomorphs: list
     mpr_ids: list
     assigned_head: list = field(default_factory=list)   # AssignedHeadFeatures fs
+    infl_class: str = None                               # the stem MSA's inflection class (an MPR id)
 
 
 @dataclass
@@ -312,6 +319,44 @@ class CoOccurrence:
     adjacency: str
     active: bool
     allomorph: bool
+
+
+MPR_GROUPS = {"inflClasses": ("class", "any"), "exceptionFeatures": ("exception", "all"),
+              "lexEntryInflTypes": ("infltype", "all")}
+MPR_KIND_NAME = {"exception": "an exception feature", "class": "an inflection class",
+                 "infltype": "an inflectional variant type (LexEntryInflType)"}
+# Why HCLoader cannot read a kind of feature back at a place, by (kind, place).
+_VARIANT_WHY = ("HCLoader gives such a feature to an entry only for a variant entry of that "
+                "type (HCLoader.cs 782-795, with glosses from the type) and to a rule only "
+                "through the slots the type names (1751-1832); the importer authors neither")
+MPR_WHY = {
+    ("infltype", "ruleFeatures"): _VARIANT_WHY,
+    ("infltype", "requiredMPRFeatures"): _VARIANT_WHY,
+    ("infltype", "excludedMPRFeatures"): _VARIANT_WHY,
+    ("infltype", "MPRFeatures"): _VARIANT_WHY,
+    ("infltype", "compound"): _VARIANT_WHY,
+    ("infltype", "phonological"): (
+        "HCLoader.LoadMprFeatures (cs 2659-2670) reads a rule feature only when its item is "
+        "an inflection class or a plain possibility, so a variant type is dropped"),
+    ("exception", "compound-output"): (
+        "HCLoader writes a compound's output feature only from the output MSA's inflection "
+        "class (cs 1949-1950, 2011, 2038), never an exception feature"),
+    ("infltype", "compound-output"): _VARIANT_WHY,
+    ("class", "compound"): ("a compound member's restrictions are ProdRestrict possibilities "
+                            "(cs 1963-1968), never inflection classes"),
+    ("class", "excludedMPRFeatures"): (
+        "HCLoader writes an affix's excluded features only from the slots of a variant type "
+        "(cs 1751-1777)"),
+    ("exception", "excludedMPRFeatures"): (
+        "HCLoader writes an affix's excluded features only from the slots of a variant type "
+        "(cs 1751-1777)"),
+    ("exception", "MPRFeatures"): (
+        "an affix's output features come only from a derivational MSA's ToProdRestrict "
+        "(cs 1007), which the importer does not write"),
+    ("class", "MPRFeatures"): (
+        "an affix's output class comes only from a derivational MSA's ToInflectionClass "
+        "(cs 1002-1004), which flexicon cannot set"),
+}
 
 
 @dataclass
@@ -326,6 +371,8 @@ class GrammarModel:
     seg_classes: list = field(default_factory=list)
     feat_classes: list = field(default_factory=list)
     mpr: list = field(default_factory=list)          # [(id, text)]
+    mpr_kind: dict = field(default_factory=dict)     # id -> "exception" | "class" | "infltype"
+    class_pos: dict = field(default_factory=dict)    # class id -> id of the part of speech owning it
     phon_rules: list = field(default_factory=list)
     morph_rules: dict = field(default_factory=dict)
     compound_rules: list = field(default_factory=list)
@@ -474,6 +521,7 @@ class _Parser:
         self.parse_templates(stratum, m)
         self.classify_rules(stratum, m)
         self.parse_entries(stratum, m)
+        self.assign_class_owners(m)
         self.parse_cooccurrence(lang, m)
         self.audit_attributes()
         return m
@@ -652,6 +700,13 @@ class _Parser:
             m.stem_names.append(StemNameDef(ident, name, poses[0], regions))
 
     def parse_mpr(self, lang, m):
+        """MPR features and the three groups HCLoader builds (HCLoader.cs 181-205): the
+        ``inflClasses`` Any group of every inflection class of every part of speech, the
+        ``exceptionFeatures`` All group of every exception feature (ProdRestrict possibility)
+        and the ``lexEntryInflTypes`` All group of every LexEntryInflType (variant type of an
+        inflected form). A group names the FieldWorks object each of its features comes from,
+        so each feature is authored as that object; a feature in no group, a group HCLoader
+        never builds, or a group of another match type cannot come from a project."""
         container = lang.find("MorphologicalPhonologicalRuleFeatures")
         if container is None:
             return
@@ -663,35 +718,53 @@ class _Parser:
             m.mpr.append((ident, (el.text or "").strip()))
             ids.add(ident)
         grouped = {}
+        names = set()
         for g in container.findall("MorphologicalPhonologicalRuleFeatureGroup"):
-            if g.get("matchType") != "all":
-                self.refuse(g, "matchType %r (HCLoader builds an Any group only from "
-                               "inflection classes; MPR features load as an All group)"
-                            % g.get("matchType"), "matchType")
+            gname = _name(g)
+            if gname not in MPR_GROUPS:
+                self.refuse(g, 'group "%s" is not importable: HCLoader builds only the groups '
+                               "inflClasses, exceptionFeatures and lexEntryInflTypes "
+                               "(HCLoader.cs 181-205)" % gname)
+            kind, match = MPR_GROUPS[gname]
+            if (g.get("matchType") or "any") != match:           # the DTD default is "any"
+                self.refuse(g, "matchType %r on group %s (HCLoader builds it as %s, cs %s)"
+                            % (g.get("matchType") or "any", gname, match.upper(),
+                               {"inflClasses": "181", "exceptionFeatures": "192",
+                                "lexEntryInflTypes": "201"}[gname]), "matchType")
+            if gname in names:
+                self.refuse(g, 'group "%s" appears twice (HCLoader builds each once)' % gname)
+            names.add(gname)
             if g.get("outputType") not in (None, "overwrite"):
                 self.refuse(g, "outputType %r (HCLoader groups overwrite)"
                             % g.get("outputType"), "outputType")
             members = _split(g.get("features"))
             if not members:
-                self.refuse(g, "names no features")
+                self.refuse(g, "names no features (HCLoader adds a group only when it has "
+                               "a feature)")
             for mem in members:
                 if mem not in ids:
                     self.refuse(g, 'features names unknown feature "%s"' % mem)
                 if mem in grouped:
-                    self.refuse(g, 'feature "%s" is already in group "%s"'
-                                % (mem, grouped[mem]))
-                grouped[mem] = _name(g)
-            # HCLoader builds its groups from FieldWorks' own lists (exception features,
-            # inflection classes, variant types), so a group cannot be authored: the
-            # one every projection has is "exceptionFeatures", holding all of them.
-            if _name(g) != "exceptionFeatures":
-                self.refuse(g, 'group "%s" is not importable: HCLoader derives its groups '
-                               "(only exceptionFeatures, all exception features, can be "
-                               "reproduced)" % _name(g))
-            if set(members) != ids:
-                self.refuse(g, "the group lists %d of the %d declared features (HCLoader's "
-                               "exceptionFeatures group holds every one)"
-                            % (len(set(members)), len(ids)), "features")
+                    self.refuse(g, 'feature "%s" is already in group "%s"' % (mem, grouped[mem]))
+                grouped[mem] = gname
+                m.mpr_kind[mem] = kind
+        for ident, text in m.mpr:
+            if ident not in grouped:
+                self.refuse(container, 'MPR feature "%s" is in no group (HCLoader puts every '
+                                       "feature in inflClasses, exceptionFeatures or "
+                                       "lexEntryInflTypes)" % ident)
+
+    def mpr_split(self, el, ids, where, m, allow, place=None):
+        """``ids`` (MPR feature ids) split by kind into (exceptions, classes); a kind not in
+        ``allow`` is refused, naming the kind and why HCLoader cannot read it back there."""
+        out = {"exception": [], "class": [], "infltype": []}
+        for f in ids:
+            k = m.mpr_kind[f]
+            if k not in allow:
+                self.refuse(el, 'MPR feature "%s" is %s: %s' % (
+                    f, MPR_KIND_NAME[k], MPR_WHY[(k, place or where)]), where)
+            out[k].append(f)
+        return out["exception"], out["class"]
 
     # -- strata
     def pick_stratum(self, lang, strata):
@@ -927,6 +1000,8 @@ class _Parser:
         for ident in req + exc:
             if ident not in mprs:
                 self.refuse(el, 'MPR feature "%s" is not declared' % ident)
+        for attr, ids in (("requiredMPRFeatures", req), ("excludedMPRFeatures", exc)):
+            self.mpr_split(el, ids, attr, m, ("exception", "class"), "phonological")
         return PhonSubrule(out, left, right, pos_ids, req, exc)
 
     def side(self, side, variables, m, is_left):
@@ -1072,6 +1147,7 @@ class _Parser:
             for f in ids:
                 if f not in mprs:
                     self.refuse(el, '%s names unknown feature "%s"' % (attr, f), attr)
+            self.mpr_split(el, ids, attr, m, ("exception",), "compound")
             if len(set(ids)) != len(ids):
                 self.refuse(el, "%s repeats a feature" % attr, attr)
             restr[tag] = ids
@@ -1085,10 +1161,16 @@ class _Parser:
                             "subrule for a compound rule, 1947-1959)" % len(subs))
         sub = subs[0]
         self.refuse_inactive_sub(sub)
-        head_head, boundary = self.compound_subrule(sub, m)
+        head_head, boundary, out_class = self.compound_subrule(sub, m)
+        if out_class is not None and poses["output"] is None:
+            self.refuse(sub.find("MorphologicalOutput"),
+                        "an output inflection class with no outputPartOfSpeech (HCLoader "
+                        "reads the class from the output MSA, which needs a part of speech "
+                        "to be authored, 1923-1950)", "MPRFeatures")
         return _RawCompound(ident, el, _name(el), poses["head"], poses["non-head"],
                             poses["output"], restr["head"], restr["non-head"],
-                            head_head, int(cap), el.get("isActive") != "no", boundary)
+                            head_head, int(cap), el.get("isActive") != "no", boundary,
+                            out_class)
 
     def refuse_inactive_sub(self, sub):
         if sub.get("isActive") == "no":
@@ -1149,11 +1231,20 @@ class _Parser:
             self.refuse(sub, "the head and non-head PhoneticSequence need two distinct ids "
                              "for the output to name them")
         out = sub.find("MorphologicalOutput")
+        out_class = None
         if out.get("MPRFeatures") is not None:
-            self.refuse(out, "MPRFeatures on a compound output (HCLoader writes one only "
-                             "from the result MSA's inflection class, 1949-1950, and the "
-                             "importer has no inflection classes: an MPR group other than "
-                             "exceptionFeatures is refused)", "MPRFeatures")
+            # HCLoader writes one only from the result MSA's inflection class (1949-1950,
+            # 2011, 2038): exactly one feature, an inflection class.
+            ids = _split(out.get("MPRFeatures"))
+            for f in ids:
+                if f not in m.mpr_kind:
+                    self.refuse(out, 'MPRFeatures names unknown feature "%s"' % f, "MPRFeatures")
+            _exc, classes = self.mpr_split(out, ids, "MPRFeatures", m, ("class",), "compound-output")
+            if len(classes) != 1:
+                self.refuse(out, "MPRFeatures on a compound output names %d features (HCLoader "
+                                 "writes the one inflection class of the output MSA, 1949-1950)"
+                            % len(classes), "MPRFeatures")
+            out_class = classes[0]
         if out.get("redupMorphType") is not None:
             self.refuse(out, "redupMorphType on a compound output", "redupMorphType")
         kids = list(out)
@@ -1181,7 +1272,7 @@ class _Parser:
             self.refuse(out, "the output must copy the head member once and the non-head "
                              "member once (CopyFromInput@index names each input "
                              "PhoneticSequence)")
-        return copies[0] == seq_ids["non-head"], boundary
+        return copies[0] == seq_ids["non-head"], boundary, out_class
 
     def pair_compounds(self, raw):
         """Raw rules to ``CompoundRule``s. FieldWorks writes an exocentric rule as two
@@ -1195,14 +1286,15 @@ class _Parser:
             b = raw[i + 1] if i + 1 < len(raw) else None
             if b is not None and a.name == b.name and a.head_last and not b.head_last \
                     and a.cap == 1 and b.cap == 1 and a.active == b.active \
-                    and a.out_pos == b.out_pos \
+                    and a.out_pos == b.out_pos and a.out_class == b.out_class \
                     and (a.head_pos, a.head_mpr) == (b.nonhead_pos, b.nonhead_mpr) \
                     and (a.nonhead_pos, a.nonhead_mpr) == (b.head_pos, b.head_mpr) \
                     and a.boundary == b.boundary:
                 out.append(CompoundRule(
                     [a.id, b.id], a.name, True, True, left_pos=a.nonhead_pos,
                     right_pos=a.head_pos, result_pos=a.out_pos, left_mpr=a.nonhead_mpr,
-                    right_mpr=a.head_mpr, active=a.active, boundary=a.boundary))
+                    right_mpr=a.head_mpr, out_class=a.out_class, active=a.active,
+                    boundary=a.boundary))
                 i += 2
                 continue
             if a.cap == 0:
@@ -1215,8 +1307,8 @@ class _Parser:
                 left, right, lm, rm = a.head_pos, a.nonhead_pos, a.head_mpr, a.nonhead_mpr
             out.append(CompoundRule([a.id], a.name, False, a.head_last, left_pos=left,
                                     right_pos=right, result_pos=a.out_pos, left_mpr=lm,
-                                    right_mpr=rm, max_apps=a.cap, active=a.active,
-                                    boundary=a.boundary))
+                                    right_mpr=rm, out_class=a.out_class, max_apps=a.cap,
+                                    active=a.active, boundary=a.boundary))
             i += 1
         return out
 
@@ -1297,17 +1389,26 @@ class _Parser:
         ident = el.get("id")
         inp = el.find("MorphologicalInput")
         if inp.get("excludedMPRFeatures") is not None:
+            self.mpr_split(inp, _split(inp.get("excludedMPRFeatures")),
+                           "excludedMPRFeatures", m, ())
             self.refuse(inp, "excludedMPRFeatures", "excludedMPRFeatures")
-        req_mpr = _split(inp.get("requiredMPRFeatures"))
+        req_all = _split(inp.get("requiredMPRFeatures"))
         mprs = {i for i, _ in m.mpr}
-        for f in req_mpr:
+        for f in req_all:
             if f not in mprs:
                 self.refuse(inp, 'requiredMPRFeatures names unknown feature "%s"' % f)
+        # exception features are the MSA's (FromProdRestrictRC, applied to every allomorph,
+        # cs 1000, 1044), inflection classes the allomorph's own (InflectionClassesRC, cs
+        # 1104-1172)
+        req_mpr, req_classes = self.mpr_split(inp, req_all, "requiredMPRFeatures", m,
+                                              ("exception", "class"))
         seqs = inp.findall("PhoneticSequence")
         out = el.find("MorphologicalOutput")
-        if out.get("MPRFeatures") is not None:
-            self.refuse(out, "MPRFeatures on an affix output (an inflectional affix "
-                             "cannot set MPR features in FieldWorks)", "MPRFeatures")
+        out_mpr = _split(out.get("MPRFeatures"))
+        for f in out_mpr:
+            if f not in mprs:
+                self.refuse(out, 'MPRFeatures names unknown feature "%s"' % f, "MPRFeatures")
+        self.mpr_split(out, out_mpr, "MPRFeatures", m, ("exception", "class"))
         kids = list(out)
         names = [k.tag for k in kids]
         plain_shapes = (["InsertSegments", "CopyFromInput"], ["CopyFromInput", "InsertSegments"])
@@ -1317,7 +1418,8 @@ class _Parser:
         if not plain:
             if len(seqs) == 1 and names == ["InsertSegments", "CopyFromInput", "InsertSegments"]:
                 self.refuse(out, "a circumfix output is not yet imported")
-            return self.process_subrule(el, ident, inp, seqs, out, kids, req_mpr, m)
+            return self.process_subrule(el, ident, inp, seqs, out, kids, req_mpr, m, req_classes,
+                                        out_mpr)
         if out.get("redupMorphType") not in (None, "implicit"):
             self.refuse(out, "redupMorphType", "redupMorphType")
         if names == ["InsertSegments", "CopyFromInput"]:
@@ -1353,10 +1455,12 @@ class _Parser:
                     o.left, o.left_anchored = stem.left, stem.left_anchored
             else:
                 envs.append(stem)
-        return Subrule(ident, prefix, shape, req_mpr, envs)
+        return Subrule(ident, prefix, shape, req_mpr, envs, required_classes=list(req_classes),
+                       out_mpr=list(out_mpr))
 
     # -- affix processes (HCLoader.LoadAffixProcessAllomorph, HCLoader.cs 1383-1489)
-    def process_subrule(self, el, ident, inp, seqs, out, kids, req_mpr, m):
+    def process_subrule(self, el, ident, inp, seqs, out, kids, req_mpr, m, req_classes=(),
+                        out_mpr=()):
         """A subrule that is not "insert an affix form around the whole stem": a
         multi-part input and/or a richer output. flexicon authors it as a
         ``MoAffixProcess`` allomorph (``AllomorphOperations.CreateAffixProcess``).
@@ -1432,7 +1536,8 @@ class _Parser:
                             "HCLoader does not load it (IsValidRuleForm needs more than "
                             "one part or action), so the rule would silently vanish")
         prefix = {"prefix": True, "suffix": False}.get(redup)
-        return Subrule(ident, prefix, "", req_mpr, [], Process(parts, actions, redup))
+        return Subrule(ident, prefix, "", req_mpr, [], Process(parts, actions, redup),
+                       required_classes=list(req_classes), out_mpr=list(out_mpr))
 
     def defined_class(self, el, m, attr):
         ncid = el.get(attr)
@@ -1719,11 +1824,87 @@ class _Parser:
                                     "must belong to the from-POS)" % rule.required_stem_name,
                                 "requiredStemName")
         for rule in m.morph_rules.values():
+            self.check_rule_mpr(stratum, rule, m)
+        for rule in m.morph_rules.values():
             if not rule.derivational and rule.output_pos and \
                     rule.required_pos != rule.output_pos:
                 self.refuse(stratum, 'slot rule "%s": requiredPartsOfSpeech != '
                                      "outputPartOfSpeech (an inflectional affix cannot "
                                      "change the category)" % rule.id)
+
+    def assign_class_owners(self, m):
+        """Every inflection class belongs to one part of speech in FieldWorks, and a stem MSA
+        may hold only a class of its own part of speech or an ancestor's. grammar.xml gives
+        a class no part of speech, so a class is owned by the part of speech of the entries
+        that carry it (they must agree); a class no entry carries has no observable owner
+        (HCLoader names classes by their short name alone, cs 523-527) and goes to the
+        grammar's first part of speech. Classes are all top level: HCLoader expands a
+        requirement of a class into its subclasses (2642-2653), and a grammar.xml lists the
+        expansion, so a flat list loads identically."""
+        owner = {}
+        for e in m.entries:
+            if e.infl_class is None:
+                continue
+            if owner.setdefault(e.infl_class, e.pos_id) != e.pos_id:
+                raise HermitCrabImportRefusal(
+                    "HermitCrabInput/Language/MorphologicalPhonologicalRuleFeatures",
+                    'inflection class "%s" is carried by entries of parts of speech "%s" '
+                    'and "%s" (a class belongs to one part of speech) (unsupported)'
+                    % (e.infl_class, owner[e.infl_class], e.pos_id))
+        for ident, kind in m.mpr_kind.items():
+            if kind != "class":
+                continue
+            if ident not in owner:
+                if not m.pos:
+                    raise HermitCrabImportRefusal(
+                        "HermitCrabInput/Language/MorphologicalPhonologicalRuleFeatures",
+                        'inflection class "%s" and no part of speech to own it '
+                        "(unsupported)" % ident)
+                owner[ident] = m.pos[0][0]
+        # InflectionClassCreate refuses a sibling of the same name, case-folded
+        seen = {}
+        texts = dict(m.mpr)
+        for ident in owner:
+            key = (owner[ident], normalize_match_key(texts[ident], casefold=True))
+            if seen.setdefault(key, ident) != ident:
+                raise HermitCrabImportRefusal(
+                    "HermitCrabInput/Language/MorphologicalPhonologicalRuleFeatures",
+                    'inflection classes "%s" and "%s" have the same name ("%s" and "%s", '
+                    'compared without case) under part of speech "%s" (a part of speech '
+                    "holds one class of a name) (unsupported)"
+                    % (seen[key], ident, texts[seen[key]], texts[ident], key[0]))
+        m.class_pos = owner
+
+    def check_rule_mpr(self, stratum, rule, m):
+        """Where each kind of MPR feature of an affix rule is read by HCLoader. A
+        derivational MSA holds one From and one To inflection class and the From / To
+        exception features (cs 995-1007), all applied to every allomorph; an inflectional
+        MSA holds exception features only (1042-1044) and each allomorph its own classes
+        (1104-1172, read only for an inflectional MSA)."""
+        subs = rule.subrules
+        if rule.derivational:
+            for attr, label in (("required_classes", "requiredMPRFeatures"),
+                                ("out_mpr", "MPRFeatures")):
+                if len({tuple(sorted(getattr(s, attr))) for s in subs}) > 1:
+                    self.refuse(stratum, 'derivational rule "%s": %s differ across subrules '
+                                         "(FromProdRestrict / ToProdRestrict / the inflection "
+                                         "classes belong to the MSA, which every allomorph "
+                                         "shares)" % (rule.id, label), label)
+            if len(subs[0].required_classes) > 1:
+                self.refuse(stratum, 'derivational rule "%s" requires %d inflection classes '
+                                     "(an MSA holds one FromInflectionClassRA, cs 995)"
+                            % (rule.id, len(subs[0].required_classes)), "requiredMPRFeatures")
+            exc, cls = self.mpr_split(stratum, subs[0].out_mpr, "MPRFeatures", m,
+                                      ("exception", "class"))
+            if len(cls) > 1:
+                self.refuse(stratum, 'derivational rule "%s" outputs %d inflection classes '
+                                     "(an MSA holds one ToInflectionClassRA, cs 1002)"
+                            % (rule.id, len(cls)), "MPRFeatures")
+        elif any(s.out_mpr for s in subs):
+            self.refuse(stratum, 'inflectional rule "%s" has MPRFeatures on its output (an '
+                                 "inflectional MSA has no ToProdRestrict or ToInflectionClass; "
+                                 "HCLoader writes no output feature for it, cs 1036-1050)"
+                        % rule.id, "MPRFeatures")
 
     # -- lexical entries
     def parse_entries(self, stratum, m):
@@ -1751,6 +1932,15 @@ class _Parser:
             for f in mpr_ids:
                 if f not in mprs:
                     self.refuse(el, 'ruleFeatures names unknown feature "%s"' % f, "ruleFeatures")
+            mpr_ids, classes = self.mpr_split(el, mpr_ids, "ruleFeatures", m,
+                                              ("exception", "class"))
+            if len(classes) > 1:
+                self.refuse(el, "ruleFeatures names %d inflection classes (a stem MSA holds "
+                                "one InflectionClassRA, HCLoader.cs 745-746)" % len(classes),
+                            "ruleFeatures")
+            if classes and pos is None:
+                self.refuse(el, "an inflection class on an entry with no part of speech "
+                                "(a class belongs to a part of speech)", "ruleFeatures")
             for tag in ("AssignedFootFeatures", "Properties"):
                 c = el.find(tag)
                 if c is not None:
@@ -1790,7 +1980,7 @@ class _Parser:
                 self.refuse(el, "no Allomorph")
             m.entries.append(Entry(ident, pos, el.findtext("MorphemeId") or None,
                                    el.findtext("Gloss") or None, allos, mpr_ids,
-                                   assigned))
+                                   assigned, classes[0] if classes else None))
 
     # -- co-occurrence
     def parse_cooccurrence(self, lang, m):
