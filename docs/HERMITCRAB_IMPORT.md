@@ -41,7 +41,7 @@ Strata layouts beyond one main stratum (HCLoader strata defect), Clitics strata,
 rules, optional or iterated contexts in phonological rules, a circumfix output (one input
 part, insert-copy-insert; HCLoader reads a circumfix from an entry's prefix and suffix
 allomorphs, not from a process), an affix process with an environment, realizational and compounding rules,
-foot features (everywhere), families, `partial`, `isCliticRule`, `requiredStemName`, `multipleApplication != 1`,
+foot features (everywhere), families, `partial`, `isCliticRule`, `requiredStemName` on a slotted rule or naming a stem name of another part of speech (see below), `multipleApplication != 1`,
 excluded MPR features, `type="require"` co-occurrence, inactive objects (`isActive="no"` anywhere
 except a co-occurrence rule, which becomes Disabled),
 `AffixTemplate@final="false"` (flexicon has no setter for `IMoInflAffixTemplate.Final`, which
@@ -138,6 +138,8 @@ part of speech than its own (the API, like FieldWorks, accepts only the own POS'
 the importer's parts of speech are flat); a closed value with several symbols, a complex value
 with no nested values or with symbols, a value of a feature that is not a head feature, two values
 for one feature, a duplicate feature name or a duplicate symbol text, `defaultSymbol`, an empty structure.
+
+Stem names count as verified against FieldWorks only once a second real stem-name grammar imports. So far one importable fpc grammar has stem names, plus a synthetic grammar; until then the claim is model == grammar.xml.
 The importer has no feature hierarchy: a complex feature takes values of any other head feature.
 
 ### Verification: the head-feature / stem-name slice
