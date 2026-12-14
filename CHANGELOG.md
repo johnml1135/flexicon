@@ -26,6 +26,13 @@ Targets 4.14.0.
   refused by path (`AffixTemplate@final`, `Stratum@phonologicalRuleOrder`, `MorphologicalRule@blockable`
   and any `isActive="no"` among them). The save is inside the all-or-nothing cleanup and a cleanup error
   never masks the original one. Covered / refused table: `docs/HERMITCRAB_IMPORT.md`.
+- **HermitCrab import: head features and stem names.** `HeadFeatures`, entry `AssignedHeadFeatures`,
+  derivational `RequiredHeadFeatures` / `OutputHeadFeatures` / `requiredStemName`, slotted-rule and affix-subrule
+  `RequiredHeadFeatures`, `StemNames` and an allomorph's `stemName` are imported with the fx-07 API; foot features,
+  obligatory features and the shapes HCLoader cannot read back (output structure on a slotted rule, structure on a
+  process, a stem name on several parts of speech) are refused by element path. Verified with the owner-keyed
+  head-feature / stem-name slice of `tools/hcxml_slice_diff.py` (`diff_head`, `diff_all`), calibrated offline;
+  mapping and limits: `docs/HERMITCRAB_IMPORT.md`.
 - **Witness comparison tools.** `tools/hcxml_norm_diff.py` resolves every id reference to a content key
   (a mis-wired natural class, MPR feature, allomorph, morpheme or slot rule is a diff; an unresolved
   reference is an error) and `tools/hc_import_survey.py` reproduces the import-versus-witness survey

@@ -26,6 +26,9 @@ the CLI also prints each `unmapped` entry to stderr as `NOTE unmapped: ...`.
 | Exception (MPR) features | required on MSAs and rules |
 | Prefix and suffix morphological rules | one affix entry, alternates from later subrules |
 | Affix processes (fx-10) | a subrule with several input parts and/or an output other than "insert the form, copy the stem": one `MoAffixProcess` allomorph per subrule, see below |
+| Head features (fx-11) | `HeadFeatures`: symbolic features as closed features of the syntactic feature system (`MsFeatureSystemOA`), complex features as complex features; see below |
+| Head feature structures (fx-11) | entry `AssignedHeadFeatures`, derivational rule `RequiredHeadFeatures` / `OutputHeadFeatures`, slotted rule `RequiredHeadFeatures`, affix subrule `RequiredHeadFeatures`; see below |
+| Stem names (fx-11) | `StemNames` with one region per `Region/AssignedHeadFeatures`, an allomorph's `stemName`, a derivational rule's `requiredStemName`; see below |
 | Affix templates and slots | prefix slots outermost first |
 | Derivational affixes | unslotted rules listed by the stratum; need a required POS |
 | Stem entries | allomorphs, required environments, gloss or morpheme id |
@@ -37,8 +40,8 @@ the CLI also prints each `unmapped` entry to stderr as `NOTE unmapped: ...`.
 Strata layouts beyond one main stratum (HCLoader strata defect), Clitics strata, metathesis
 rules, optional or iterated contexts in phonological rules, a circumfix output (one input
 part, insert-copy-insert; HCLoader reads a circumfix from an entry's prefix and suffix
-allomorphs, not from a process), an affix process with an environment, realizational and compounding rules, head features, stem names,
-foot features, families, `partial`, `isCliticRule`, `requiredStemName`, `multipleApplication != 1`,
+allomorphs, not from a process), an affix process with an environment, realizational and compounding rules,
+foot features (everywhere), families, `partial`, `isCliticRule`, `requiredStemName` on a slotted rule or naming a stem name of another part of speech (see below), `multipleApplication != 1`,
 excluded MPR features, `type="require"` co-occurrence, inactive objects (`isActive="no"` anywhere
 except a co-occurrence rule, which becomes Disabled),
 `AffixTemplate@final="false"` (flexicon has no setter for `IMoInflAffixTemplate.Final`, which
@@ -107,15 +110,63 @@ alike on both sides is not seen. These grammars are therefore *importable and lo
 their process slice equal to grammar.xml*; they are not witnessed until a FieldWorks witness is
 built (epic #164).
 
+## Head features and stem names (fx-11)
+
+Authored with the fx-07 API. Each mapping cites the HCLoader line that reads it back.
+
+| grammar.xml | flexicon | HCLoader reads it as |
+|---|---|---|
+| `HeadFeatures/SymbolicFeature` and its `Symbol`s | `InflectionFeatures.Create` + `CreateValue` (name = abbreviation = the grammar's text) | every feature of `MsFeatureSystemOA` (2699-2713; the POS's inflectable features are not read) |
+| `HeadFeatures/ComplexFeature` | `InflectionFeatures.Create(type="complex")`; a `FeatureValue` of it nests other head features | `ComplexFeature`, nested `LoadFeatureStruct` (2549-2578) |
+| `LexicalEntry/AssignedHeadFeatures` | `MSA.SetStemFeatures` | stem MSA `MsFeaturesOA` (758-759) |
+| derivational rule `RequiredHeadFeatures` | `MSA.SetDerivFromFeatures` | `FromMsFeaturesOA`, the rule's required structure (982-983) |
+| derivational rule `OutputHeadFeatures` | `MSA.SetDerivToFeatures` | `ToMsFeaturesOA`, the rule's output structure (990-991) |
+| slotted (inflectional) rule `RequiredHeadFeatures` | `MSA.SetInflAffFeatures` | `InflFeatsOA`, read as the REQUIRED structure (1037-1038) |
+| affix subrule `RequiredHeadFeatures` | `Allomorphs.SetRequiredFeatures` | affix allomorph `MsEnvFeaturesOA` (1174-1175) |
+| `StemNames/StemName` | `POS.CreateStemName(pos, name, regions=[...])`, one region per `Region/AssignedHeadFeatures` | `IMoStemName.RegionsOC`, non-empty regions only (219-236) |
+| `Allomorph@stemName` | `Allomorphs.SetStemName` | `StemNameRA` (880-882) |
+| derivational rule `requiredStemName` | `MSA.SetDerivFromStemName` | `FromStemNameRA` (1009-1011) |
+
+Refused, each by element path: foot features anywhere; `outputObligatoryFeatures` and
+`obligatoryHeadFeatures` (no field HCLoader reads); `OutputHeadFeatures` on a slotted rule
+(an inflectional affix has one structure, and HCLoader gives the rule no output structure);
+`requiredStemName` on a slotted rule (HCLoader reads it only from a derivational affix); `RequiredHeadFeatures`
+on an affix process subrule (only a `MoAffixAllomorph` carries `MsEnvFeaturesOA`); a stem name on
+several parts of speech (FieldWorks owns a stem name by one), a region with no head features or a
+stem name with no region (HCLoader drops them), an allomorph or rule naming a stem name of another
+part of speech than its own (the API, like FieldWorks, accepts only the own POS's or an ancestor's;
+the importer's parts of speech are flat); a closed value with several symbols, a complex value
+with no nested values or with symbols, a value of a feature that is not a head feature, two values
+for one feature, a duplicate feature name or a duplicate symbol text, `defaultSymbol`, an empty structure.
+
+Stem names count as verified against FieldWorks only once a second real stem-name grammar imports. So far one importable fpc grammar has stem names, plus a synthetic grammar; until then the claim is model == grammar.xml.
+The importer has no feature hierarchy: a complex feature takes values of any other head feature.
+
+### Verification: the head-feature / stem-name slice
+
+No grammar that uses these has a FieldWorks witness (no witnessed fpc grammar has a head feature), so the whole-project
+comparison does not apply. `tools/hcxml_slice_diff.py` (`diff_head`, `diff_all`) compares, between grammar.xml and the HCLoader
+projection of the imported project, these facts: each head feature (name, kind, symbols), each stem name (name, part of
+speech, set of regions), and for every rule, subrule, entry and allomorph its head structures and stem-name references.
+Every fact is keyed by its OWNER (an entry by gloss, part of speech and forms; a rule by gloss and inserted shapes; a subrule or
+allomorph by that plus its position and shape; a stem name by name and part of speech) and its references are resolved to content keys with
+`hcxml_norm_diff` (the same resolver the whole-project comparison uses), so a structure on the wrong rule or entry, a stem name on
+the wrong allomorph, swapped structures and a changed value or region are all differences.
+
+What it proves: the loaded model says what grammar.xml says, owner by owner, for exactly these constructs. What it does not prove:
+that FieldWorks (its parser, its UI, a FLEx-authored project) treats the authored structures as this importer wrote them (no witness exists); anything
+outside the list (the process slice and `hcxml_norm_diff` cover other parts); the order of regions and of feature values (sets in LCM);
+owners with identical keys are told apart only as a multiset; the part-of-speech structure HCLoader adds to each stem-name region; foot features and
+complex-feature type declarations (refused or not written). It is calibrated offline by `test_fx11_hcxml_head_slice_diff.py`: 29 mutations,
+each of which must produce a diff (wrong owner of a required, output, entry, subrule, allomorph and stem-name fact; swapped entry structures; changed values, regions,
+names, parts of speech, symbols and features).
+
 ## Not yet
 
 Circumfixes (the one witnessed grammar with one, `adhoc-prohibition-affix-environment-copies`, is a
 cross product of prefix and suffix allomorphs of a circumfix entry, a different mechanism from a
-process), compound rules (fx-06), head features (fx-07), stem names, metathesis, strata layout. The
-compound rules, head features and stem names were scoped for fx-10 and not done in this pull request. Head features and stem names
-need a head-feature system (`HeadFeatures`, stem names defined over feature structures) that the
-importer does not read, and no fpc grammar that uses head features, stem names or compounding has
-a FieldWorks witness to check an attempt against.
+process), compound rules (fx-06, including the head and non-head required head features of a compounding rule), metathesis,
+strata layout, `ILexEntryInflType` inflection features.
 
 Every attribute the DTD allows on a covered element is either read, mapped, or refused by named
 path (`UNMAPPED_DEFAULTS` and the `audit_attributes` catch-all in `hermitcrab_parse.py`). The offline

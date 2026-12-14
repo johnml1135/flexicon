@@ -52,6 +52,7 @@ import collections
 import copy
 import difflib
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 
 import os
@@ -162,7 +163,151 @@ def count(grammar_xml):
     return len(slices(load(grammar_xml, True))) if has_process(grammar_xml) else 0
 
 
+# ------------------------------------------------------------------ head features and stem names (fx-11)
+#
+# Second slice: the head-feature and stem-name parts of a grammar, which HCLoader also reads back
+# verbatim (feature system 2699-2713, regions 219-236, MSA structures 758, 819, 982-993, 1037,
+# allomorph required structure 1173-1177, allomorph StemNameRA 880, FromStemNameRA 1009).
+#
+# Every fact is keyed by the OWNING object, never by content alone: an entry is
+# (gloss, part of speech, its forms), a rule is (gloss, its inserted shapes), a subrule
+# or allomorph adds its position and shape, a stem name is (name, part of speech), a feature is
+# its name. References inside a fact (features, symbols, stem names, parts of speech) are
+# resolved to content keys by hcxml_norm_diff, so a feature structure moved to another rule,
+# entry, subrule or allomorph, a stem name on the wrong allomorph or rule, a value swapped
+# between two same-named entries' structures, or a changed region is a diff.
+#
+# WHAT THIS PROVES: for the constructs below, the imported project's HCLoader projection says what
+# grammar.xml says, owner by owner. WHAT IT DOES NOT PROVE: that FieldWorks' own parser or UI
+# treats the authored structures the way a FieldWorks-authored project would (no witness exists
+# for any of these grammars; whole-project comparison is impossible because HCLoader adds strata,
+# boundary quantifiers and its own "Any" class). NOT COMPARED: foot features and complex-feature
+# type declarations (refused or not written), the part-of-speech structure HCLoader adds to each
+# stem name region, the order of stem name regions and of feature values (sets in LCM), twins
+# (two owners with the same key) beyond their multiset, and everything outside the list above
+# (the process slice above and hcxml_norm_diff cover other parts).
+
+HEAD_TAGS = ("RequiredHeadFeatures", "OutputHeadFeatures", "AssignedHeadFeatures")
+
+
+def _fs(el):
+    """A canonical string for the FeatureValue children of ``el`` ("" when none)."""
+    if el is None:
+        return ""
+    parts = []
+    for fv in el.findall("FeatureValue"):
+        value = _fs(fv) if fv.find("FeatureValue") is not None else fv.get("symbolValues")
+        parts.append("%s=%s" % (fv.get("feature"), value))
+    return "{" + ",".join(sorted(parts)) + "}"
+
+
+def _owner_keys(root, grammar):
+    """Owner keys for entries, rules, subrules and allomorphs, computed BEFORE normalisation
+    (they use content and the raw ids only for the importer's own gloss fallback)."""
+    pos = {p.get("id"): (p.findtext("Name") or "").strip() for p in root.iter("PartOfSpeech")}
+    keys = {}
+
+    def gloss(el):
+        g = (el.findtext("Gloss") or "").strip()
+        if grammar and not g:
+            g = (el.findtext("MorphemeId") or "").strip() or el.get("id")   # the importer's fallback
+        return g
+
+    def shapes(el):
+        # HCLoader writes the morph boundary into an affix shape ("+ka"); the grammar may not.
+        return ",".join(sorted((n.text or "").strip().strip("+") for n in el.iter("PhoneticShape")))
+
+    for e in root.iter("LexicalEntry"):
+        k = "entry|%s|%s|%s" % (gloss(e), pos.get(e.get("partOfSpeech"), "-"), shapes(e))
+        keys[e] = k
+        for i, a in enumerate(e.findall("Allomorphs/Allomorph")):
+            keys[a] = "%s|allo%d:%s" % (k, i, (a.findtext("PhoneticShape") or "").strip().strip("+"))
+    for r in root.iter("MorphologicalRule"):
+        # not the rule's Name: HCLoader names a rule by its entry's headword ("-ka")
+        k = "rule|%s|%s" % (gloss(r), shapes(r))
+        keys[r] = k
+        for i, s in enumerate(r.findall("MorphologicalSubrules/MorphologicalSubrule")):
+            keys[s] = "%s|sub%d:%s" % (k, i, shapes(s))
+    return keys
+
+
+def head_slices(root, keys):
+    """The head-feature and stem-name facts of a normalised tree, one string each."""
+    out = []
+    for hf in root.findall(".//HeadFeatures/*"):
+        syms = ",".join(sorted((s.text or "").strip() for s in hf.findall("Symbols/Symbol")))
+        out.append("headfeature|%s|%s|%s" % (hf.tag, (hf.findtext("Name") or "").strip(), syms))
+    for sn in root.findall(".//StemNames/StemName"):
+        regions = sorted(_fs(r.find("AssignedHeadFeatures")) for r in sn.findall("Regions/Region"))
+        out.append("stemname|%s|pos=%s|regions=%s" % (
+            (sn.findtext("Name") or "").strip(), sn.get("partsOfSpeech"), ";".join(regions)))
+    for e in root.iter("LexicalEntry"):
+        out.append("%s|assigned=%s" % (keys[e], _fs(e.find("AssignedHeadFeatures"))))
+        for a in e.findall("Allomorphs/Allomorph"):
+            out.append("%s|stemName=%s" % (keys[a], a.get("stemName") or "-"))
+    for r in root.iter("MorphologicalRule"):
+        out.append("%s|required=%s|output=%s|requiredStemName=%s" % (
+            keys[r], _fs(r.find("RequiredHeadFeatures")), _fs(r.find("OutputHeadFeatures")),
+            r.get("requiredStemName") or "-"))
+        for s in r.findall("MorphologicalSubrules/MorphologicalSubrule"):
+            out.append("%s|required=%s" % (keys[s], _fs(s.find("RequiredHeadFeatures"))))
+    # FieldWorks stores text decomposed (NFD), grammar.xml may be composed: compare normalised
+    return [unicodedata.normalize("NFD", x) for x in out]
+
+
+def _has_head(root):
+    """Any head-feature or stem-name construct at all (cheap; lets a grammar without any skip the
+    quadratic id resolution of canon_tree, which a 10k-entry lexicon otherwise pays twice)."""
+    return (root.find(".//HeadFeatures/*") is not None or root.find(".//StemNames/*") is not None
+            or any(root.find(".//" + t + "/FeatureValue") is not None
+                   for t in ("AssignedHeadFeatures", "RequiredHeadFeatures", "OutputHeadFeatures"))
+            or root.find(".//*[@stemName]") is not None or root.find(".//*[@requiredStemName]") is not None)
+
+
+def load_head(path, grammar=False):
+    root = ET.parse(path).getroot()
+    if not _has_head(root):
+        return root, None
+    if grammar:
+        _as_loaded(root)
+    keys = _owner_keys(root, grammar)
+    nd.canon_tree(root)
+    return root, keys
+
+
+def head_slice_list(path, grammar=False):
+    root, keys = load_head(path, grammar)
+    if keys is None:                # no head construct: nothing to list
+        return []
+    return sorted(head_slices(root, keys))
+
+
+def diff_head(grammar_xml, projection_xml):
+    """Unified diff of the head-feature / stem-name facts, grammar.xml vs projection ([] = same)."""
+    want, got = head_slice_list(grammar_xml, True), head_slice_list(projection_xml)
+    if want == got:
+        return []
+    return list(difflib.unified_diff(want, got, "grammar.xml", "projection", lineterm="", n=0))
+
+
+def count_head(grammar_xml):
+    """How many head-feature / stem-name constructs the grammar has (0 = nothing to check)."""
+    root = ET.parse(grammar_xml).getroot()
+    n = len(root.findall(".//HeadFeatures/*")) + len(root.findall(".//StemNames/StemName"))
+    for tag in HEAD_TAGS:
+        n += len(list(root.iter(tag)))
+    for e in root.iter():
+        n += sum(1 for a in ("stemName", "requiredStemName") if e.get(a))
+    return n
+
+
+def diff_all(grammar_xml, projection_xml):
+    """Both slices (affix processes and head features / stem names)."""
+    return diff(grammar_xml, projection_xml) + diff_head(grammar_xml, projection_xml)
+
+
 if __name__ == "__main__":
-    d = diff(sys.argv[1], sys.argv[2])
-    print("\n".join(d) if d else "NO DIFFERENCES in %d process subrules" % count(sys.argv[1]))
+    d = diff_all(sys.argv[1], sys.argv[2])
+    print("\n".join(d) if d else "NO DIFFERENCES in %d process subrules and %d head-feature / "
+          "stem-name constructs" % (count(sys.argv[1]), count_head(sys.argv[1])))
     sys.exit(1 if d else 0)

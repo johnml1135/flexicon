@@ -89,11 +89,11 @@ def survey_one(fpc_dir, hc_dll, rel, work):
             len(d), next((x for x in d[2:] if x[:1] in "+-" and x[:3] not in ("+++", "---")), ""))
     # Also hold the import to grammar.xml itself on the constructs HCLoader reads back verbatim.
     try:
-        sd = hcxml_slice_diff.diff(os.path.join(gdir, "grammar.xml"), ours)
+        sd = hcxml_slice_diff.diff_all(os.path.join(gdir, "grammar.xml"), ours)
     except Exception as e:  # noqa: BLE001
         return "failed", "slice compare: %s" % str(e).strip().splitlines()[0]
     if sd:
-        return "differ", "process subrules differ from grammar.xml: %d lines" % len(sd)
+        return "differ", "slice (process / head feature / stem name) differs from grammar.xml: %d lines" % len(sd)
     return "identical", ""
 
 
@@ -130,18 +130,21 @@ def survey_unwitnessed(fpc_dir, hc_dll, rel, work):
     ours = os.path.join(work, name + "-ours.xml")
     try:
         line = project_with_hc(hc_dll, os.path.join(projects, name, name + ".fwdata"), ours)
-        sd = hcxml_slice_diff.diff(os.path.join(gdir, "grammar.xml"), ours)
+        sd = hcxml_slice_diff.diff_all(os.path.join(gdir, "grammar.xml"), ours)
         nproc = hcxml_slice_diff.count(os.path.join(gdir, "grammar.xml"))
+        nhead = hcxml_slice_diff.count_head(os.path.join(gdir, "grammar.xml"))
     except Exception as e:  # noqa: BLE001
         return "failed", "hc-project/compare: %s" % str(e).strip().splitlines()[0]
     finally:                      # the imported project goes whatever happened
         shutil.rmtree(os.path.join(projects, name), ignore_errors=True)
     diag = line.rsplit("diagnostics=", 1)[-1].split()[0] if "diagnostics=" in line else "?"
     if sd:
-        return "differ", "process subrules differ from grammar.xml: %d lines" % len(sd)
+        return "differ", "slice (process / head feature / stem name) differs from grammar.xml: %d lines" % len(sd)
     if diag != "0":
         return "loaddiag", "diagnostics=%s" % diag
-    return "imported", ("process slice equal to grammar.xml (%d process subrules)" % nproc) if nproc else ""
+    return "imported", "; ".join(x for x in (
+        "%d process subrules equal grammar.xml" % nproc if nproc else "",
+        "%d head-feature/stem-name constructs equal grammar.xml" % nhead if nhead else "") if x)
 
 
 def main(argv=None):

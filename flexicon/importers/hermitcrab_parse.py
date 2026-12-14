@@ -57,6 +57,27 @@ class Feature:
 
 
 @dataclass
+class HeadFeature:
+    """A head feature of the syntactic feature system (``Language/HeadFeatures``): a
+    closed feature with symbols, or a complex feature whose value is a nested structure."""
+    id: str
+    name: str
+    symbols: list          # [(symbol_id, text)]; empty for a complex feature
+    complex: bool = False
+
+
+@dataclass
+class StemNameDef:
+    """``Language/StemNames/StemName``: owned by one part of speech, one region each
+    ``Region/AssignedHeadFeatures``. A feature structure (``fs``) is a list of
+    ``(feature_id, value)``, the value a symbol id or, for a complex feature, a nested list."""
+    id: str
+    name: str
+    pos_id: str
+    regions: list          # [fs]
+
+
+@dataclass
 class Phoneme:
     id: str
     representations: list
@@ -179,6 +200,7 @@ class Subrule:
     required_mpr: list
     environments: list
     process: Process = None
+    required_head: list = field(default_factory=list)   # RequiredHeadFeatures fs (affix allomorph)
 
 
 @dataclass
@@ -191,6 +213,9 @@ class MorphRule:
     subrules: list
     derivational: bool = False
     name: str = None
+    required_head: list = field(default_factory=list)   # RequiredHeadFeatures fs
+    output_head: list = field(default_factory=list)     # OutputHeadFeatures fs
+    required_stem_name: str = None                      # requiredStemName id
 
     @property
     def is_process(self):
@@ -223,6 +248,7 @@ class Allomorph:
     id: str
     shape: str
     environments: list
+    stem_name: str = None       # stemName id
 
 
 @dataclass
@@ -233,6 +259,7 @@ class Entry:
     gloss: str
     allomorphs: list
     mpr_ids: list
+    assigned_head: list = field(default_factory=list)   # AssignedHeadFeatures fs
 
 
 @dataclass
@@ -249,6 +276,8 @@ class GrammarModel:
     name: str = None
     pos: list = field(default_factory=list)          # [(id, name)]
     features: list = field(default_factory=list)
+    head_features: list = field(default_factory=list)
+    stem_names: list = field(default_factory=list)
     phonemes: list = field(default_factory=list)
     boundaries: list = field(default_factory=list)   # [(id, "+" | "#")]
     seg_classes: list = field(default_factory=list)
@@ -333,6 +362,7 @@ class _Parser:
         self.root = root
         self.w = _Walker(root)
         self.seen = {}
+        self.rule_els = {}
 
     # -- refusals
     def refuse(self, el, message, attr=None):
@@ -375,16 +405,9 @@ class _Parser:
             el = lang.find(tag)
             if el is not None and (len(el) > 0 or (el.text or "").strip()):
                 self.refuse(el, why)
-        el = lang.find("HeadFeatures")
-        if el is not None and len(el) > 0:
-            self.refuse(el, "head features are not yet imported (flexicon has the "
-                            "authoring from fx-07; the importer mapping is not written)")
-        el = lang.find("StemNames")
-        if el is not None and len(el) > 0:
-            self.refuse(el, "stem names are not yet imported (flexicon has the "
-                            "authoring from fx-07; the importer mapping is not written)")
-
         self.parse_pos(lang, m)
+        self.parse_head_features(lang, m)
+        self.parse_stem_names(lang, m)
         self.parse_features(lang, m)
         self.parse_mpr(lang, m)
 
@@ -459,6 +482,123 @@ class _Parser:
             if not symbols:
                 self.refuse(el, "no Symbol elements")
             m.features.append(Feature(ident, name, symbols))
+
+    # -- head features (HCLoader.LoadFeatureSystem over MsFeatureSystemOA, cs 2699-2713)
+    def parse_head_features(self, lang, m):
+        el = lang.find("HeadFeatures")
+        if el is None:
+            return
+        names = {}
+        for f in el:
+            if f.tag not in ("SymbolicFeature", "ComplexFeature"):
+                self.refuse(f, "unsupported head feature element")
+            ident = f.get("id")
+            self.register(f, ident, f.tag)
+            self.refuse_inactive(f)
+            name = _name(f)
+            if not name:
+                self.refuse(f, "empty Name")
+            if name.lower() in names:
+                self.refuse(f, 'head feature name "%s" is already used by "%s" (a feature '
+                               "system names its features uniquely)" % (name, names[name.lower()]))
+            names[name.lower()] = ident
+            if f.tag == "ComplexFeature":
+                m.head_features.append(HeadFeature(ident, name, [], True))
+                continue
+            if f.get("defaultSymbol") is not None:
+                self.refuse(f, "defaultSymbol (a closed feature has no default "
+                               "value and HCLoader ignores one)", "defaultSymbol")
+            symbols = []
+            for sym in f.findall("Symbols/Symbol"):
+                sid = sym.get("id")
+                self.register(sym, sid, "Symbol")
+                text = (sym.text or "").strip()
+                if not text:
+                    self.refuse(sym, "empty symbol text")
+                if text in [t for _, t in symbols]:
+                    self.refuse(sym, 'symbol text "%s" is used twice in one feature' % text)
+                symbols.append((sid, text))
+            if not symbols:
+                self.refuse(f, "no Symbol elements")
+            m.head_features.append(HeadFeature(ident, name, symbols))
+
+    def head_fs(self, parent, m):
+        """The ``FeatureValue`` children of ``parent`` as a head feature structure: a
+        list of ``(feature id, symbol id | nested list)``. A closed value holds exactly
+        one symbol and a complex one a nested structure (``IFsClosedValue`` /
+        ``IFsComplexValue``, read back by ``HCLoader.LoadFeatureStruct``, cs 2549-2578)."""
+        feats = {f.id: f for f in m.head_features}
+        if parent.find("FeatureValue") is None:
+            self.refuse(parent, "no FeatureValue (an empty structure assigns nothing, and "
+                                "HCLoader ignores one)")
+        return self._head_fs(parent.findall("FeatureValue"), feats)
+
+    def _head_fs(self, nodes, feats):
+        out, seen = [], set()
+        for fv in nodes:
+            fid = fv.get("feature")
+            if fid not in feats:
+                self.refuse(fv, 'feature="%s" is not a head feature (a head feature '
+                                "structure names HeadFeatures)" % fid, "feature")
+            if fid in seen:
+                self.refuse(fv, "two values for one feature")
+            seen.add(fid)
+            feat = feats[fid]
+            syms = _split(fv.get("symbolValues"))
+            if feat.complex:
+                kids = fv.findall("FeatureValue")
+                if syms or not kids:
+                    self.refuse(fv, "a complex feature takes nested FeatureValues and no "
+                                    "symbolValues")
+                out.append((fid, self._head_fs(kids, feats)))
+                continue
+            if len(fv):
+                self.refuse(fv, "nested FeatureValue on a symbolic feature")
+            if len(syms) != 1:
+                self.refuse(fv, "symbolValues must name exactly one symbol (a closed "
+                                "value holds one), found %d" % len(syms), "symbolValues")
+            if syms[0] not in [sid for sid, _ in feat.symbols]:
+                self.refuse(fv, 'symbol "%s" is not a symbol of that feature' % syms[0],
+                            "symbolValues")
+            out.append((fid, syms[0]))
+        return out
+
+    # -- stem names (HCLoader.cs 219-236)
+    def parse_stem_names(self, lang, m):
+        container = lang.find("StemNames")
+        if container is None:
+            return
+        pos_ids = {p for p, _ in m.pos}
+        for el in container:
+            if el.tag != "StemName":
+                self.refuse(el, "unsupported element")
+            ident = el.get("id")
+            self.register(el, ident, "StemName")
+            name = _name(el)
+            if not name:
+                self.refuse(el, "empty Name")
+            poses = _split(el.get("partsOfSpeech"))
+            if len(poses) != 1:
+                self.refuse(el, "a stem name belongs to one part of speech in FieldWorks "
+                                "(IPartOfSpeech.StemNamesOC), found %d" % len(poses),
+                            "partsOfSpeech")
+            if poses[0] not in pos_ids:
+                self.refuse(el, 'partsOfSpeech="%s" is not a PartOfSpeech' % poses[0],
+                            "partsOfSpeech")
+            regions = []
+            for r in el.findall("Regions/Region"):
+                if r.find("AssignedFootFeatures") is not None:
+                    self.refuse(r.find("AssignedFootFeatures"),
+                                "foot features have no FieldWorks counterpart")
+                head = r.find("AssignedHeadFeatures")
+                if head is None:
+                    self.refuse(r, "a region with no AssignedHeadFeatures (HCLoader drops "
+                                   "empty regions, cs 223)")
+                regions.append(self.head_fs(head, m))
+            if not regions:
+                self.refuse(el, "no Region (HCLoader drops a stem name with no region, "
+                                "cs 231)")
+            m.stem_names.append(StemNameDef(ident, name, poses[0], regions))
 
     def parse_mpr(self, lang, m):
         container = lang.find("MorphologicalPhonologicalRuleFeatures")
@@ -814,20 +954,29 @@ class _Parser:
         for a, why in (
                 ("partial", None),
                 ("isCliticRule", "HCLoader never sets it"),
-                ("requiredStemName", "stem names are not yet imported"),
                 ("requiredSubcategorizedRules", "syntactic rules are not imported"),
                 ("outputSubcategorization", "syntactic rules are not imported"),
-                ("outputObligatoryFeatures", "head features are not yet imported")):
+                ("outputObligatoryFeatures", "HCLoader reads no obligatory features "
+                                             "(an MSA has no such field)")):
             v = el.get(a)
             if v is not None and not (a == "partial" and v == "false"):
                 self.refuse(el, "%s=%r%s" % (a, v, " (%s)" % why if why else ""), a)
-        for tag in ("OutputSubcategorizationOverrides", "OutputHeadFeatures",
-                    "OutputFootFeatures", "RequiredHeadFeatures", "RequiredFootFeatures",
-                    "Properties"):
+        for tag in ("OutputSubcategorizationOverrides", "OutputFootFeatures",
+                    "RequiredFootFeatures", "Properties"):
             c = el.find(tag)
             if c is not None:
-                self.refuse(c, "not yet imported (head and foot features, syntactic "
-                               "overrides and properties are not written)")
+                self.refuse(c, "not importable (foot features, syntactic overrides and "
+                               "properties have no FieldWorks counterpart HCLoader reads)")
+        req_head = out_head = []
+        if el.find("RequiredHeadFeatures") is not None:
+            req_head = self.head_fs(el.find("RequiredHeadFeatures"), m)
+        if el.find("OutputHeadFeatures") is not None:
+            out_head = self.head_fs(el.find("OutputHeadFeatures"), m)
+        stem_name = el.get("requiredStemName")
+        if stem_name is not None and stem_name not in {s.id for s in m.stem_names}:
+            self.refuse(el, 'requiredStemName="%s" is not a StemName' % stem_name,
+                        "requiredStemName")
+        self.rule_els[ident] = el
         limit = (el.get("multipleApplication") or "1").strip()
         if limit != "1":
             self.refuse(el, 'multipleApplication="%s" (HCLoader reads a repeat limit '
@@ -847,18 +996,32 @@ class _Parser:
             self.refuse(el, "requiredMPRFeatures differ across subrules (FieldWorks' "
                             "FromProdRestrictRC applies to the whole affix)")
         return MorphRule(ident, req, out, (el.findtext("MorphemeId") or None),
-                         (el.findtext("Gloss") or None), subs, name=_name(el))
+                         (el.findtext("Gloss") or None), subs, name=_name(el),
+                         required_head=req_head, output_head=out_head,
+                         required_stem_name=stem_name)
 
     def subrule(self, el, rule_id, m):
         ident = el.get("id")
         self.register(el, ident, "MorphologicalSubrule")
         self.refuse_inactive(el)
-        for tag in ("VariableFeatures", "RequiredHeadFeatures", "RequiredFootFeatures",
+        for tag in ("VariableFeatures", "RequiredFootFeatures",
                     "ExcludedEnvironments", "Properties"):
             c = el.find(tag)
             if c is not None:
                 self.refuse(c, "not importable on an affix subrule (FieldWorks has no "
                                "such field HCLoader reads)")
+        sub = self.subrule_body(el, m)
+        head = el.find("RequiredHeadFeatures")
+        if head is not None:
+            if sub.process is not None:
+                self.refuse(head, "RequiredHeadFeatures on an affix process (HCLoader reads "
+                                  "an allomorph's required head features, MsEnvFeaturesOA, "
+                                  "only from a MoAffixAllomorph, cs 1173-1177)")
+            sub.required_head = self.head_fs(head, m)
+        return sub
+
+    def subrule_body(self, el, m):
+        ident = el.get("id")
         inp = el.find("MorphologicalInput")
         if inp.get("excludedMPRFeatures") is not None:
             self.refuse(inp, "excludedMPRFeatures", "excludedMPRFeatures")
@@ -1250,6 +1413,26 @@ class _Parser:
                                      "(flexicon's MSA.CreateDerivAff needs the input "
                                      "category)" % rule.id)
             rule.derivational = True
+        stem_pos = {sn.id: sn.pos_id for sn in m.stem_names}
+        for rule in m.morph_rules.values():
+            el = self.rule_els[rule.id]
+            if not rule.derivational and rule.output_head:
+                self.refuse(el.find("OutputHeadFeatures"),
+                            "OutputHeadFeatures on an inflectional (slotted) rule: FieldWorks' "
+                            "inflectional affix has one feature structure, InflFeatsOA, which "
+                            "HCLoader reads as the REQUIRED structure (cs 1034-1040) and "
+                            "gives the rule no output structure")
+            if rule.required_stem_name is not None:
+                if not rule.derivational:
+                    self.refuse(el, "requiredStemName on an inflectional (slotted) rule: "
+                                    "HCLoader reads a required stem name only from a "
+                                    "derivational affix, FromStemNameRA (cs 1009-1011)",
+                                "requiredStemName")
+                if stem_pos[rule.required_stem_name] != rule.required_pos:
+                    self.refuse(el, 'requiredStemName="%s" belongs to another part of speech '
+                                    "than the rule's requiredPartsOfSpeech (FromStemNameRA "
+                                    "must belong to the from-POS)" % rule.required_stem_name,
+                                "requiredStemName")
         for rule in m.morph_rules.values():
             if not rule.derivational and rule.output_pos and \
                     rule.required_pos != rule.output_pos:
@@ -1283,17 +1466,29 @@ class _Parser:
             for f in mpr_ids:
                 if f not in mprs:
                     self.refuse(el, 'ruleFeatures names unknown feature "%s"' % f, "ruleFeatures")
-            for tag in ("AssignedHeadFeatures", "AssignedFootFeatures", "Properties"):
+            for tag in ("AssignedFootFeatures", "Properties"):
                 c = el.find(tag)
                 if c is not None:
-                    self.refuse(c, "not yet imported")
+                    self.refuse(c, "not importable (foot features and properties have no "
+                                   "FieldWorks counterpart HCLoader reads)")
+            assigned = []
+            if el.find("AssignedHeadFeatures") is not None:
+                assigned = self.head_fs(el.find("AssignedHeadFeatures"), m)
             allos = []
             for ae in el.findall("Allomorphs/Allomorph"):
                 aid = ae.get("id")
                 self.register(ae, aid, "Allomorph")
                 self.refuse_inactive(ae)
-                if ae.get("stemName") is not None:
-                    self.refuse(ae, "stemName (stem names are not yet imported)", "stemName")
+                sn = ae.get("stemName")
+                if sn is not None:
+                    owner = {x.id: x.pos_id for x in m.stem_names}
+                    if sn not in owner:
+                        self.refuse(ae, 'stemName="%s" is not a StemName' % sn, "stemName")
+                    if owner[sn] != pos:
+                        self.refuse(ae, 'stemName="%s" belongs to another part of speech '
+                                        "than the entry's (FieldWorks lets an allomorph use "
+                                        "its own POS's or an ancestor's stem names)" % sn,
+                                    "stemName")
                 if ae.get("isBound") == "true":
                     self.refuse(ae, 'isBound="true" (FieldWorks has no bound-root flag '
                                     "on an allomorph HCLoader reads)", "isBound")
@@ -1305,11 +1500,12 @@ class _Parser:
                 shape = ae.findtext("PhoneticShape") or ""
                 envs = [self.environment(e, m)
                         for e in ae.findall("RequiredEnvironments/Environment")]
-                allos.append(Allomorph(aid, shape, envs))
+                allos.append(Allomorph(aid, shape, envs, sn))
             if not allos:
                 self.refuse(el, "no Allomorph")
             m.entries.append(Entry(ident, pos, el.findtext("MorphemeId") or None,
-                                   el.findtext("Gloss") or None, allos, mpr_ids))
+                                   el.findtext("Gloss") or None, allos, mpr_ids,
+                                   assigned))
 
     # -- co-occurrence
     def parse_cooccurrence(self, lang, m):
