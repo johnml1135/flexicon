@@ -15,6 +15,12 @@ Targets 4.14.0.
 
 ### Added
 
+- **HermitCrab import: MPR feature groups (fx-13).** The three groups HCLoader builds are now authored
+  as the objects they come from: inflection classes (entry, inflectional-affix allomorph,
+  derivational from/to, compound result, phonological rule use sites), exception features, and the
+  project's inflectional variant types. New API: `MSA.SetDerivInflectionClass`,
+  `Variants.CreateInflType`, `Variants.DeleteType`. Variant-type use sites stay named refusals.
+  `tools/hcxml_slice_diff.py` gains an MPR slice.
 - **HermitCrab import: compound rules (fx-12).** The importer now authors endocentric (head first or
   last) and exocentric compound rules with the fx-06 API: member and result parts of speech, member
   exception features, repeat limit and `isActive` (a disabled rule). HCLoader builds each compound's

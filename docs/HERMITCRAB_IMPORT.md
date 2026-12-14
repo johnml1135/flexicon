@@ -48,8 +48,7 @@ except a co-occurrence rule, which becomes Disabled),
 `AffixTemplate@final="false"` (flexicon has no setter for `IMoInflAffixTemplate.Final`, which
 HCLoader.cs:1678 reads), `Stratum@phonologicalRuleOrder="simultaneous"` and
 `MorphologicalRule@blockable="false"` (HCLoader never sets either, so a projected project always
-holds the default), an MPR group other than the all-features `exceptionFeatures` group (HCLoader
-derives its groups), a `CopyFromInput@index` or `InsertSegments@characterDefinitionTable` that
+holds the default), an MPR group HCLoader does not build or a feature outside its group (see MPR feature groups, fx-13), a `CopyFromInput@index` or `InsertSegments@characterDefinitionTable` that
 names something other than the rule's own stem or table, non-`+`/`#` boundary
 representations, featureless natural classes in contexts, duplicate ids, and a derivational
 rule with no required part of speech.
@@ -203,8 +202,7 @@ accepts 1 to 9) and any cap that would need an exocentric rule to keep one; `blo
 subcategorization attributes and overrides, foot features, `HeadRequiredHeadFeatures`,
 `NonHeadRequiredHeadFeatures` and `OutputHeadFeatures` (a compound reads parts of speech and
 exception features only; fpc `fieldworks-cannot-say` row 24), `outputProdRestrictionsMprFeatures`,
-`outputObligatoryFeatures`; `MPRFeatures` on the output (it would be the result inflection class, and
-the importer has no inflection classes); `requiredMPRFeatures`/`excludedMPRFeatures` on the head
+`outputObligatoryFeatures`; `MPRFeatures` on the output other than exactly one inflection class (fx-13: the result class); `requiredMPRFeatures`/`excludedMPRFeatures` on the head
 input (row 10); a subrule other than exactly one, with variables, an inactive one; a member that is
 not one featureless "one or more" run (a grammar.xml FieldWorks wrote also wraps each member in
 HCLoader's own optional null-boundary runs, `PrefixNull` first and `SuffixNull` last, cs 2330-2353:
@@ -242,12 +240,57 @@ rule renamed, dropped or duplicated, half of an exocentric rule dropped, a defau
 boundary changed, an extra, misplaced, wrong-order or wrong-marker null-boundary run, member narrowed, a stray output MPR, a second subrule), each of which must produce a
 diff.
 
+## MPR feature groups (fx-13)
+
+HCLoader builds three groups of MPR features (HCLoader.cs 181-205) and names every feature by the
+FieldWorks object's `ShortName`. The importer reads each group as the object it comes from and
+authors that object, so HCLoader derives the group again:
+
+| group (matchType) | FieldWorks object | importer |
+|---|---|---|
+| `inflClasses` (any) | `IMoInflClass` of a part of speech (subclasses are expanded in grammar.xml too, so classes are authored flat) | `InflectionFeatures.InflectionClassCreate` under the part of speech of the entries that carry it (entries must agree; a class no entry carries goes to the first part of speech) |
+| `exceptionFeatures` (all) | `ProdRestrict` possibilities | `ExceptionFeatureCreate` (unchanged) |
+| `lexEntryInflTypes` (all) | `ILexEntryInflType` | the project's variant types: a same-named default type is reused, other defaults deleted (`Variants.DeleteType`), missing ones created (`Variants.CreateInflType`) |
+
+A FLEx project always starts with three inflectional variant types ("Irregular Inflectional Variant",
+"Past Variant", "Plural Variant"), so a grammar with no `lexEntryInflTypes` group keeps them and the
+slice expects them. A grammar with the group gets exactly its types. We author the types (rather than
+accept the group as derived) so that a declared-only group reproduces exactly; their use sites are
+named refusals below. The DTD default `matchType` is "any"; a group with another matchType than the
+one HCLoader builds, a duplicate group, an unknown group name (`exceptionFeatures_ns`), an unknown
+or repeated member and a feature in no group are refused by name.
+
+| use site | how HCLoader reads it | importer |
+|---|---|---|
+| stem entry `ruleFeatures` | `GetInflClass` (one class), `ProdRestrictRC` (cs 746-749) | one class (`SetInflectionClass`) plus exception features; two classes refused |
+| inflectional affix `requiredMPRFeatures` | allomorph `InflectionClassesRC` (cs 1104-1172, only for `MoInflAffMsa`), `ProdRestrictRC` on the MSA (1042-1050) | classes per allomorph (`Allomorphs.AddInflectionClass`), exceptions on the MSA |
+| derivational affix `requiredMPRFeatures` / output `MPRFeatures` | `FromInflectionClassRA` (+ subclasses), `FromProdRestrictRC`; `ToInflectionClassRA`, `ToProdRestrictRC` (995-1007) | one from class, one to class (`MSA.SetDerivInflectionClass`, new), exception features either side; subrules must agree |
+| phonological rule `requiredMPRFeatures` / `excludedMPRFeatures` | `LoadMprFeatures` (2659-2670): classes with subclasses, possibilities | classes and exception features as written (the rule's own list) |
+| compound output `MPRFeatures` | `OverridingMsa.InflectionClassRA` (1949-1950, 2011, 2038) | exactly one class through `SetCompoundMsa(..., inflection_class=)`; an exocentric pair must agree |
+
+Named refusals: a variant-type feature at any use site (an entry: needs a variant entry and the
+glosses of the type, cs 782-795; an affix: needs type slots, 1751-1832; a phonological rule:
+`LoadMprFeatures` drops it, 2659-2670), `excludedMPRFeatures` on an affix (as before), output
+`MPRFeatures` on an inflectional affix (HCLoader writes none), a class in a compound member
+restriction, an exception feature as a compound result, two classes where the FieldWorks object holds
+one, a class on entries of two parts of speech.
+
+**API added for this slice:** `MSA.SetDerivInflectionClass`, `Variants.CreateInflType`,
+`Variants.DeleteType`.
+
+**Verification.** `tools/hcxml_slice_diff.py` gains an MPR slice (`diff_mpr`, `count_mpr`): groups
+(name, matchType, members) and use sites (entries, affix subrules' required/excluded/output features,
+phonological rules, compound restrictions and outputs), all by feature name. Calibrated offline by
+`test_fx13_hcxml_mpr_slice_diff.py` (each mutation must produce a diff). Not proved: that FieldWorks'
+own parser agrees (no witness has an inflection class), and the null-boundary wraps and class naming
+HCLoader gives a process rule's input (a pre-existing limit of the process slice).
+
 ## Not yet
 
 Circumfixes (the one witnessed grammar with one, `adhoc-prohibition-affix-environment-copies`, is a
 cross product of prefix and suffix allomorphs of a circumfix entry, a different mechanism from a
 process), metathesis,
-strata layout, `ILexEntryInflType` inflection features.
+strata layout, uses of `ILexEntryInflType` features (variant entries, type slots).
 
 Every attribute the DTD allows on a covered element is either read, mapped, or refused by named
 path (`UNMAPPED_DEFAULTS` and the `audit_attributes` catch-all in `hermitcrab_parse.py`). The offline
