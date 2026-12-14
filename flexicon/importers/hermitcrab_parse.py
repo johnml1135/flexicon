@@ -229,6 +229,49 @@ class MorphRule:
 
 
 @dataclass
+class CompoundRule:
+    """A compound rule as FieldWorks holds it (``IMoEndoCompound`` / ``IMoExoCompound``).
+
+    ``ids`` are the grammar rule ids it stands for: one for an endocentric rule, two for an
+    exocentric one (HCLoader reads an ``IMoExoCompound`` as two ``CompoundingRule``s of the same
+    name, HCLoader.cs 1997-2049). Parts of speech and exception features are keyed by the
+    FieldWorks side, left or right member, not by head and non-head."""
+    ids: list
+    name: str
+    exo: bool
+    head_last: bool            # endocentric: the head is the right-hand member
+    left_pos: str = None
+    right_pos: str = None
+    result_pos: str = None     # the overriding MSA (endo) or the to-MSA (exo)
+    left_mpr: list = field(default_factory=list)
+    right_mpr: list = field(default_factory=list)
+    max_apps: int = 1          # endocentric only (HCLoader.cs 1944)
+    active: bool = True
+    boundary: bool = False     # the grammar spelled the "+" HCLoader writes between the members
+
+    @property
+    def id(self):
+        return self.ids[0]
+
+
+@dataclass
+class _RawCompound:
+    """One grammar.xml ``CompoundingRule``, before endocentric / exocentric pairing."""
+    id: str
+    el: object
+    name: str
+    head_pos: str
+    nonhead_pos: str
+    out_pos: str
+    head_mpr: list
+    nonhead_mpr: list
+    head_last: bool
+    cap: int
+    active: bool
+    boundary: bool
+
+
+@dataclass
 class Slot:
     name: str
     optional: bool
@@ -285,6 +328,7 @@ class GrammarModel:
     mpr: list = field(default_factory=list)          # [(id, text)]
     phon_rules: list = field(default_factory=list)
     morph_rules: dict = field(default_factory=dict)
+    compound_rules: list = field(default_factory=list)
     templates: list = field(default_factory=list)
     entries: list = field(default_factory=list)
     morpheme_co: list = field(default_factory=list)
@@ -316,11 +360,16 @@ UNMAPPED_DEFAULTS = {
     ("MorphologicalRule", "blockable"): (
         "true", "HCLoader never sets blockable (a projected project always has "
                 "the default)"),
+    ("CompoundingRule", "blockable"): (
+        "true", "HCLoader never sets blockable (a projected project always has "
+                "the default)"),
 }
 
 # isActive="no" is refused on every element except these: the importer maps a
-# co-occurrence rule's inactivity to FieldWorks' Disabled flag.
-_INACTIVE_MAPPED = ("MorphemeCoOccurrenceRule", "AllomorphCoOccurrenceRule")
+# co-occurrence rule's and a compound rule's inactivity to FieldWorks' Disabled flag
+# (HCLoader skips a disabled compound rule, HCLoader.cs 254).
+_INACTIVE_MAPPED = ("MorphemeCoOccurrenceRule", "AllomorphCoOccurrenceRule",
+                    "CompoundingRule")
 
 # ---------------------------------------------------------------- helpers
 
@@ -363,6 +412,7 @@ class _Parser:
         self.w = _Walker(root)
         self.seen = {}
         self.rule_els = {}
+        self.compound_els = {}
 
     # -- refusals
     def refuse(self, el, message, attr=None):
@@ -940,12 +990,213 @@ class _Parser:
         defs = stratum.find("MorphologicalRuleDefinitions")
         if defs is None:
             return
+        raw = []
         for el in defs:
+            if el.tag == "CompoundingRule":
+                raw.append(self.compound_rule(el, m))
+                self.compound_els[el.get("id")] = el
+                continue
             if el.tag != "MorphologicalRule":
-                self.refuse(el, "only MorphologicalRule is imported (realizational "
-                                "and compounding rules are not yet imported)")
+                self.refuse(el, "only MorphologicalRule and CompoundingRule are imported "
+                                "(realizational rules are not yet imported)")
             r = self.morph_rule(el, m)
             m.morph_rules[r.id] = r
+        for c in self.pair_compounds(raw):
+            m.compound_rules.append(c)
+            if not c.active:
+                m.unmapped.append(
+                    '%s: isActive="no" is imported as a Disabled compound rule, which '
+                    "HCLoader skips (HCLoader.cs 254), so it is invisible in the projection"
+                    % self.w.path(self.compound_els[c.id]))
+
+    # -- compound rules (HCLoader.LoadEndoCompoundingRule / LoadExoCompoundingRule,
+    #    HCLoader.cs 1891-2049)
+    def compound_rule(self, el, m):
+        """One ``CompoundingRule``, checked against what HCLoader can read back.
+
+        HCLoader never reads the grammar's subrule: it builds one subrule of its own, head
+        and non-head each ``Any+``, output the two members in order with one ``+`` boundary
+        between (1947-1959). So the subrule must be exactly that shape, and the only
+        choice it carries is the order (head last or first)."""
+        ident = el.get("id")
+        self.register(el, ident, "CompoundingRule")
+        pos_ids = {p for p, _ in m.pos}
+        mprs = {i for i, _ in m.mpr}
+        for a, why in (
+                ("headSubcategorizedRules", "syntactic rules are not imported"),
+                ("nonHeadSubcategorizedRules", "syntactic rules are not imported"),
+                ("outputSubcategorization", "syntactic rules are not imported"),
+                ("outputProdRestrictionsMprFeatures",
+                 "HCLoader sets no output production restriction (1947-1960; "
+                 "fieldworks-cannot-say row 10)"),
+                ("outputObligatoryFeatures", "HCLoader reads no obligatory features")):
+            if el.get(a) is not None:
+                self.refuse(el, "%s=%r (%s)" % (a, el.get(a), why), a)
+        for tag, why in (
+                ("OutputSubcategorizationOverrides", "syntactic rules are not imported"),
+                ("OutputFootFeatures", "foot features have no FieldWorks counterpart"),
+                ("HeadRequiredFootFeatures", "foot features have no FieldWorks counterpart"),
+                ("NonHeadRequiredFootFeatures", "foot features have no FieldWorks counterpart"),
+                ("OutputHeadFeatures", "HCLoader reads the output of a compound from its "
+                                       "part of speech alone (1923-1924, 1982-1983; "
+                                       "fieldworks-cannot-say row 24)"),
+                ("HeadRequiredHeadFeatures", "HCLoader selects a compound member by part of "
+                                             "speech and exception features alone "
+                                             "(1897-1921, 1973-1981; fieldworks-cannot-say "
+                                             "row 24)"),
+                ("NonHeadRequiredHeadFeatures", "HCLoader selects a compound member by part "
+                                                "of speech and exception features alone "
+                                                "(1897-1921, 1973-1981; fieldworks-cannot-say "
+                                                "row 24)")):
+            c = el.find(tag)
+            if c is not None:
+                self.refuse(c, "not importable (%s)" % why)
+        poses = {}
+        for attr, tag in (("headPartsOfSpeech", "head"), ("nonHeadPartsOfSpeech", "non-head"),
+                          ("outputPartOfSpeech", "output")):
+            ids = _split(el.get(attr))
+            if len(ids) > 1:
+                self.refuse(el, "%s names %d parts of speech (an IMoStemMsa holds one "
+                                "PartOfSpeechRA, read at 1899-1913, 1974-1983)"
+                            % (attr, len(ids)), attr)
+            if ids and ids[0] not in pos_ids:
+                self.refuse(el, '%s="%s" is not a PartOfSpeech' % (attr, ids[0]), attr)
+            poses[tag] = ids[0] if ids else None
+        restr = {}
+        for attr, tag in (("headProdRestrictionsMprFeatures", "head"),
+                          ("nonHeadProdRestrictionsMprFeatures", "non-head")):
+            ids = _split(el.get(attr))
+            for f in ids:
+                if f not in mprs:
+                    self.refuse(el, '%s names unknown feature "%s"' % (attr, f), attr)
+            if len(set(ids)) != len(ids):
+                self.refuse(el, "%s repeats a feature" % attr, attr)
+            restr[tag] = ids
+        cap = (el.get("multipleApplication") or "1").strip()
+        if cap not in tuple("0123456789"):
+            self.refuse(el, 'multipleApplication="%s" is not 0 to 9' % cap,
+                        "multipleApplication")
+        subs = el.findall("CompoundingSubrules/CompoundingSubrule")
+        if len(subs) != 1:
+            self.refuse(el, "%d CompoundingSubrule elements (HCLoader builds exactly one "
+                            "subrule for a compound rule, 1947-1959)" % len(subs))
+        sub = subs[0]
+        self.refuse_inactive_sub(sub)
+        head_head, boundary = self.compound_subrule(sub)
+        return _RawCompound(ident, el, _name(el), poses["head"], poses["non-head"],
+                            poses["output"], restr["head"], restr["non-head"],
+                            head_head, int(cap), el.get("isActive") != "no", boundary)
+
+    def refuse_inactive_sub(self, sub):
+        if sub.get("isActive") == "no":
+            self.refuse(sub, 'isActive="no" cannot be imported (a compound rule has no '
+                             "subrule flag; HCLoader reads none)")
+
+    def compound_subrule(self, sub):
+        """Validate a compound subrule; returns ``(head_last, boundary)``."""
+        if sub.find("VariableFeatures") is not None:
+            self.refuse(sub.find("VariableFeatures"), "alpha variables on a compound "
+                                                     "subrule (HCLoader builds none)")
+        seq_ids = {}
+        for tag, side in (("HeadMorphologicalInput", "head"),
+                          ("NonHeadMorphologicalInput", "non-head")):
+            inp = sub.find(tag)
+            for a in ("requiredMPRFeatures", "excludedMPRFeatures"):
+                if inp.get(a) is not None:
+                    self.refuse(inp, "%s on the compound %s (HCLoader sets no head-input "
+                                     "MPR feature, 1947-1959; fieldworks-cannot-say "
+                                     "row 10)" % (a, side), a)
+            seqs = inp.findall("PhoneticSequence")
+            if len(seqs) != 1:
+                self.refuse(inp, "%d PhoneticSequence elements (HCLoader's member pattern "
+                                 "is one Any+ run)" % len(seqs))
+            kids = list(seqs[0])
+            ok = (len(kids) == 1 and kids[0].tag == "OptionalSegmentSequence"
+                  and kids[0].get("min") == "1" and kids[0].get("max") == "-1"
+                  and len(kids[0]) == 1 and kids[0][0].tag == "SimpleContext"
+                  and kids[0][0].get("naturalClass") in self.featureless
+                  and not kids[0][0].findall("AlphaVariables/AlphaVariable"))
+            if not ok:
+                self.refuse(seqs[0], "the compound %s member must be one featureless "
+                                     "any-segment run of one or more (HCLoader writes "
+                                     "AnyPlus for both members, 1923-1931 and 1947-1948)"
+                            % side)
+            seq_ids[side] = seqs[0].get("id")
+        if seq_ids["head"] is None or seq_ids["non-head"] is None or \
+                seq_ids["head"] == seq_ids["non-head"]:
+            self.refuse(sub, "the head and non-head PhoneticSequence need two distinct ids "
+                             "for the output to name them")
+        out = sub.find("MorphologicalOutput")
+        if out.get("MPRFeatures") is not None:
+            self.refuse(out, "MPRFeatures on a compound output (HCLoader writes one only "
+                             "from the result MSA's inflection class, 1949-1950, and the "
+                             "importer has no inflection classes: an MPR group other than "
+                             "exceptionFeatures is refused)", "MPRFeatures")
+        if out.get("redupMorphType") is not None:
+            self.refuse(out, "redupMorphType on a compound output", "redupMorphType")
+        kids = list(out)
+        names = [k.tag for k in kids]
+        if names not in (["CopyFromInput", "CopyFromInput"],
+                         ["CopyFromInput", "InsertSegments", "CopyFromInput"]):
+            self.refuse(out, "a compound output must be the two members in order with at "
+                             "most one '+' between them (HCLoader writes exactly head, '+', "
+                             "non-head or non-head, '+', head, 1955-1957; "
+                             "fieldworks-cannot-say row 30)")
+        boundary = len(kids) == 3
+        if boundary:
+            ins = kids[1]
+            shape = (ins.findtext("PhoneticShape") or "").strip()
+            if shape != "+":
+                self.refuse(ins, 'inserted shape "%s" between the members (HCLoader writes '
+                                 "only the '+' morpheme boundary there; "
+                                 "fieldworks-cannot-say row 30)" % shape)
+            if ins.get("characterDefinitionTable") not in (None, self.main_table):
+                self.refuse(ins, "characterDefinitionTable is not the stratum's table",
+                            "characterDefinitionTable")
+        copies = [k.get("index") for k in kids if k.tag == "CopyFromInput"]
+        if sorted(copies) != sorted([seq_ids["head"], seq_ids["non-head"]]) or \
+                len(set(copies)) != 2:
+            self.refuse(out, "the output must copy the head member once and the non-head "
+                             "member once (CopyFromInput@index names each input "
+                             "PhoneticSequence)")
+        return copies[0] == seq_ids["non-head"], boundary
+
+    def pair_compounds(self, raw):
+        """Raw rules to ``CompoundRule``s. FieldWorks writes an exocentric rule as two
+        ``CompoundingRule`` elements of one name, the right member as head first and the left
+        as head second (HCLoader.cs 1997-2049); adjacent such a pair is one ``IMoExoCompound``.
+        Any other rule is one ``IMoEndoCompound``: the head is the member that heads the
+        output order, its side given by the order."""
+        out, i = [], 0
+        while i < len(raw):
+            a = raw[i]
+            b = raw[i + 1] if i + 1 < len(raw) else None
+            if b is not None and a.name == b.name and a.head_last and not b.head_last \
+                    and a.cap == 1 and b.cap == 1 and a.active == b.active \
+                    and a.out_pos == b.out_pos \
+                    and (a.head_pos, a.head_mpr) == (b.nonhead_pos, b.nonhead_mpr) \
+                    and (a.nonhead_pos, a.nonhead_mpr) == (b.head_pos, b.head_mpr) \
+                    and a.boundary == b.boundary:
+                out.append(CompoundRule(
+                    [a.id, b.id], a.name, True, True, left_pos=a.nonhead_pos,
+                    right_pos=a.head_pos, result_pos=a.out_pos, left_mpr=a.nonhead_mpr,
+                    right_mpr=a.head_mpr, active=a.active, boundary=a.boundary))
+                i += 2
+                continue
+            if a.cap == 0:
+                self.refuse(a.el, 'multipleApplication="0" (the Parser Parameters dialog '
+                                  "accepts 1 to 9; fieldworks-cannot-say row 23)",
+                            "multipleApplication")
+            if a.head_last:
+                left, right, lm, rm = a.nonhead_pos, a.head_pos, a.nonhead_mpr, a.head_mpr
+            else:
+                left, right, lm, rm = a.head_pos, a.nonhead_pos, a.head_mpr, a.nonhead_mpr
+            out.append(CompoundRule([a.id], a.name, False, a.head_last, left_pos=left,
+                                    right_pos=right, result_pos=a.out_pos, left_mpr=lm,
+                                    right_mpr=rm, max_apps=a.cap, active=a.active,
+                                    boundary=a.boundary))
+            i += 1
+        return out
 
     def morph_rule(self, el, m):
         ident = el.get("id")
@@ -1395,6 +1646,18 @@ class _Parser:
     def classify_rules(self, stratum, m):
         listed = _split(stratum.get("morphologicalRules"))
         order = stratum.get("morphologicalRuleOrder")
+        for c in m.compound_rules:
+            for rid in c.ids:
+                if rid not in listed:
+                    self.refuse(stratum, 'compound rule "%s" is not listed in the Stratum\'s '
+                                         "morphologicalRules (FieldWorks applies every "
+                                         "compound rule in its Morphology stratum, so a rule "
+                                         "no stratum lists cannot be authored)" % rid)
+                if order not in (None, "unordered"):
+                    self.refuse(stratum, 'compound rule "%s" in a stratum with '
+                                         'morphologicalRuleOrder="%s" (FieldWorks\' '
+                                         "Morphology stratum is unordered)" % (rid, order),
+                                "morphologicalRuleOrder")
         for rid, rule in m.morph_rules.items():
             if rid in self.referenced:
                 continue

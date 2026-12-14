@@ -457,9 +457,52 @@ class _Importer:
                 adjacency=ADJACENCY[c.adjacency], disabled=not c.active)
             self.note("allomorphCoOccurrence[%d]" % i, ph, "MoAlloAdhocProhib")
 
+    # ------------------------------------------------------ compound rules
+    def build_compound_rules(self):
+        """Compound rules, authored with the fx-06 API.
+
+        HCLoader writes its two POS-less default compounding rules only when the project has
+        NO compound rule and NoDefaultCompounding is unset (HCLoader.cs 248-250). The importer
+        always sets NoDefaultCompounding (``build_parameters``), so a grammar without compound
+        rules gets none, and a grammar that spells default-shaped rules gets exactly those, as
+        authored rules."""
+        P = self.p.MorphRules
+        self.max_apps = {}
+        for c in self.m.compound_rules:
+            def pos(i):
+                return self.pos[i] if i is not None else None
+            mpr = lambda ids: [self.mpr[x] for x in ids]
+            if c.exo:
+                # IMoExoCompound: the head is the right-hand member (HCLoader.cs 1971-2049)
+                rule = P.CreateCompoundRule(
+                    c.name, endocentric=False, left_pos=pos(c.left_pos),
+                    right_pos=pos(c.right_pos), result_pos=pos(c.result_pos),
+                    head_prod_restrictions=mpr(c.right_mpr) or None,
+                    nonhead_prod_restrictions=mpr(c.left_mpr) or None)
+                kind = "MoExoCompound"
+            else:
+                head_mpr, nonhead_mpr = ((c.right_mpr, c.left_mpr) if c.head_last
+                                         else (c.left_mpr, c.right_mpr))
+                rule = P.CreateCompoundRule(
+                    c.name, endocentric=True, head_last=c.head_last,
+                    left_pos=pos(c.left_pos), right_pos=pos(c.right_pos),
+                    result_pos=pos(c.result_pos),
+                    head_prod_restrictions=mpr(head_mpr) or None,
+                    nonhead_prod_restrictions=mpr(nonhead_mpr) or None)
+                kind = "MoEndoCompound"
+                if c.max_apps != 1:
+                    self.max_apps[str(rule.Guid)] = c.max_apps
+            if not c.active:
+                P.SetDisabled(rule, True)
+            for i in c.ids:
+                self.guids[i] = str(rule.Guid)
+            self.counts[kind] = self.counts.get(kind, 0) + 1
+
     def build_parameters(self):
+        # NoDefaultCompounding: see build_compound_rules.
         self.p.ParserParameters.SetParameters(
-            hc={"NoDefaultCompounding": True, "AcceptUnspecifiedGraphemes": False})
+            hc={"NoDefaultCompounding": True, "AcceptUnspecifiedGraphemes": False},
+            compound_rules=self.max_apps or None)
 
     def run(self):
         self.build_pos_and_features()
@@ -469,6 +512,7 @@ class _Importer:
         self.build_phon_rules()
         self.build_templates()
         self.build_affix_rules()
+        self.build_compound_rules()
         self.build_entries()
         self.build_cooccurrence()
         self.build_parameters()
@@ -505,7 +549,7 @@ def ImportHermitCrabGrammar(grammar_xml_path, project_dir, name,
 
     Notes:
         Strata layouts, metathesis rules, circumfix and other affix-process
-        outputs, foot features, compounding rules and enclitics are
+        outputs, foot features, realizational rules and enclitics are
         refused by name; see ``docs/HERMITCRAB_IMPORT.md``.
     """
     FLExProject, flexicon_initialize = _runtime()
