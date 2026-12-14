@@ -223,7 +223,7 @@ limit, member shape, output order and boundary text), after dropping a disabled 
 side and adding the `+` HCLoader always writes. It does **not** compare: stratum or rule order; the
 grammar's own `+` (a grammar that omits it compares as if it had it, as HCLoader writes it either
 way); the linker; whether FieldWorks' own parser and UI agree. It is calibrated offline by
-`test_fx12_hcxml_compound_slice_diff.py`: 29 mutations of a faithful projection (head side flipped,
+`test_fx12_hcxml_compound_slice_diff.py`: 30 mutations of a faithful projection (head side flipped,
 a part of speech or restriction changed, moved to another rule or swapped, repeat limit changed,
 rule renamed, dropped or duplicated, half of an exocentric rule dropped, a default rule slipped in,
 boundary changed, member narrowed, a stray output MPR, a second subrule), each of which must produce a
