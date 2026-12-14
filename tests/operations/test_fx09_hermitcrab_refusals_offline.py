@@ -138,10 +138,10 @@ def _add(parent_xpath, xml):
 
 STRUCTURAL = [
     ("metathesis", _rename(".//PhonologicalRule", "MetathesisRule"), "metathesis"),
-    ("compounding rule", _add(".//MorphologicalRuleDefinitions", '<CompoundingRule id="cr"/>'),
-     "realizational and compounding"),
+    ("compounding rule without a subrule", _add(".//MorphologicalRuleDefinitions", '<CompoundingRule id="cr"/>'),
+     "0 CompoundingSubrule"),
     ("realizational rule", _add(".//MorphologicalRuleDefinitions", '<RealizationalRule id="rr"/>'),
-     "realizational and compounding"),
+     "realizational rules are not yet"),
     ("second stratum", _add(".//Strata", '<Stratum characterDefinitionTable="tbl"><Name>S2</Name></Stratum>'),
      "strata"),
     ("head feature without a name", _add(".//Language", '<HeadFeatures><SymbolicFeature id="h"/></HeadFeatures>'),

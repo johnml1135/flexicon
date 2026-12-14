@@ -1,8 +1,9 @@
 #
 #   hcxml_slice_diff.py
 #
-#   Tool: compare the affix-process subrules of a HermitCrab grammar.xml with
-#         the same subrules in an HCLoader projection of the imported project.
+#   Tool: compare the affix-process subrules, the head-feature / stem-name facts
+#         (fx-11) and the compound rules (fx-12) of a HermitCrab grammar.xml with
+#         the same parts of an HCLoader projection of the imported project.
 #
 #         fpc has no FieldWorks witness for most grammars (none at all for
 #         affix processes), so there is nothing to run tools/hcxml_norm_diff.py
@@ -301,13 +302,110 @@ def count_head(grammar_xml):
     return n
 
 
+# ------------------------------------------------------------------ compound rules (fx-12)
+#
+# Third slice: the compound rules of a grammar. HCLoader reads an IMoEndoCompound / IMoExoCompound
+# into CompoundingRule(s) whose parts it builds itself (HCLoader.cs 1891-2049): name; head and
+# non-head required part of speech (each the PartOfSpeechRA of the right or left MSA, by HeadLast);
+# head and non-head production restrictions (ProdRestrictRC); the output part of speech (the
+# overriding / to MSA); the repeat limit (CompoundRules in ParserParameters, endocentric only);
+# one subrule whose members are Any+ and whose output is the two members in order with one "+"
+# between them. A compound rule is therefore compared whole, by these facts, as a MULTISET keyed by
+# the rule's name and its facts (a rule carries no id the two sides share):
+#   name | head POS | non-head POS | output POS | head prods | non-head prods | order | cap |
+#   member shapes | output text.
+# References are resolved to names raw (no canon_tree: nothing here needs its tie-breaking).
+#
+# The default-compounding mismatch is part of the check: when the project has no compound rule and
+# NoDefaultCompounding is unset HCLoader adds two POS-less default rules (HCLoader.cs 248-250). The
+# slice is a multiset on BOTH sides, so a projection holding a rule grammar.xml does not (a default
+# rule that slipped in) is a difference, as is a grammar rule the projection lacks. A rule that
+# grammar.xml marks isActive="no" is a Disabled rule in the project and HCLoader skips it (254), so
+# the grammar side drops it (and counts it, see count_compound).
+#
+# WHAT THIS PROVES: the loaded compound rules are the grammar.xml's, rule by rule, in every fact
+# above (including which member is the head and each side's part of speech and restrictions). WHAT IT
+# DOES NOT PROVE: that FieldWorks (its parser, UI) agrees (no FieldWorks witness has a compound
+# rule); which stratum holds a rule; the order of rules; the grammar's own "+" (HCLoader always
+# writes one, so a grammar that omits it compares as if it had it); the linker (HCLoader never reads
+# LinkerOA); an exocentric rule is two projected rules, so an exocentric pair and two endocentric
+# rules that mirror each other compare equal (they load identically).
+
+def _compound_facts(root, grammar):
+    pos = {p.get("id"): (p.findtext("Name") or "").strip() for p in root.iter("PartOfSpeech")}
+    mpr = {m.get("id"): (m.text or "").strip()
+           for m in root.iter("MorphologicalPhonologicalRuleFeature")}
+    ncs = {nc.get("id"): (nc.tag == "FeatureNaturalClass" and nc.find("FeatureValue") is None)
+           for nc in root.iter() if nc.tag in ("FeatureNaturalClass", "SegmentNaturalClass")}
+
+    def names(table, value):
+        return ",".join(sorted(table.get(i, "?" + i) for i in (value or "").split()))
+
+    def member(seq):
+        kids = list(seq)
+        if len(kids) == 1 and kids[0].tag == "OptionalSegmentSequence" and \
+                (kids[0].get("min"), kids[0].get("max")) == ("1", "-1") and len(kids[0]) == 1 \
+                and kids[0][0].tag == "SimpleContext" and \
+                ncs.get(kids[0][0].get("naturalClass")) and \
+                kids[0][0].find("AlphaVariables") is None:
+            return "any+"
+        return "other:" + ET.tostring(seq, encoding="unicode").strip()
+
+    facts = []
+    for r in root.iter("CompoundingRule"):
+        if grammar and r.get("isActive") == "no":
+            continue
+        subs = r.findall("CompoundingSubrules/CompoundingSubrule")
+        shape = ["subrules=%d" % len(subs)]
+        for sub in subs:
+            h = sub.find("HeadMorphologicalInput/PhoneticSequence")
+            n = sub.find("NonHeadMorphologicalInput/PhoneticSequence")
+            hid, nid = h.get("id"), n.get("id")
+            out = []
+            for k in sub.find("MorphologicalOutput"):
+                if k.tag == "CopyFromInput":
+                    out.append({hid: "head", nid: "nonhead"}.get(k.get("index"), "?"))
+                elif k.tag == "InsertSegments":
+                    out.append("'%s'" % (k.findtext("PhoneticShape") or "").strip())
+                else:
+                    out.append(k.tag)
+            if grammar and "'+'" not in out and len(out) == 2:
+                out.insert(1, "'+'")             # HCLoader always writes the boundary
+            shape.append("head=%s nonhead=%s out=%s outMPR=%s" % (
+                member(h), member(n), " ".join(out),
+                sub.find("MorphologicalOutput").get("MPRFeatures") or "-"))
+        facts.append("compound|%s|head=%s|nonhead=%s|out=%s|headprod=%s|nonheadprod=%s|cap=%s|%s" % (
+            (r.findtext("Name") or "").strip(), pos.get(r.get("headPartsOfSpeech"), "-"),
+            pos.get(r.get("nonHeadPartsOfSpeech"), "-"), pos.get(r.get("outputPartOfSpeech"), "-"),
+            names(mpr, r.get("headProdRestrictionsMprFeatures")),
+            names(mpr, r.get("nonHeadProdRestrictionsMprFeatures")),
+            r.get("multipleApplication") or "1", " ; ".join(shape)))
+    return sorted(unicodedata.normalize("NFD", f) for f in facts)
+
+
+def diff_compound(grammar_xml, projection_xml):
+    """Unified diff of the compound rules, grammar.xml vs projection ([] = same)."""
+    want = _compound_facts(ET.parse(grammar_xml).getroot(), True)
+    got = _compound_facts(ET.parse(projection_xml).getroot(), False)
+    if want == got:
+        return []
+    return list(difflib.unified_diff(want, got, "grammar.xml", "projection", lineterm="", n=0))
+
+
+def count_compound(grammar_xml):
+    """How many compound rules HCLoader will load from the grammar (inactive rules are skipped)."""
+    return len(_compound_facts(ET.parse(grammar_xml).getroot(), True))
+
+
 def diff_all(grammar_xml, projection_xml):
-    """Both slices (affix processes and head features / stem names)."""
-    return diff(grammar_xml, projection_xml) + diff_head(grammar_xml, projection_xml)
+    """The three slices (affix processes, head features / stem names, compound rules)."""
+    return (diff(grammar_xml, projection_xml) + diff_head(grammar_xml, projection_xml)
+            + diff_compound(grammar_xml, projection_xml))
 
 
 if __name__ == "__main__":
     d = diff_all(sys.argv[1], sys.argv[2])
-    print("\n".join(d) if d else "NO DIFFERENCES in %d process subrules and %d head-feature / "
-          "stem-name constructs" % (count(sys.argv[1]), count_head(sys.argv[1])))
+    print("\n".join(d) if d else "NO DIFFERENCES in %d process subrules, %d head-feature / "
+          "stem-name constructs and %d compound rules"
+          % (count(sys.argv[1]), count_head(sys.argv[1]), count_compound(sys.argv[1])))
     sys.exit(1 if d else 0)
