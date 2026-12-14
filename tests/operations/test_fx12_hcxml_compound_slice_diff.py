@@ -34,6 +34,10 @@ def projected(root):
         if r.get("isActive") == "no":
             defs.remove(r)
             continue
+        for seq in r.iter("PhoneticSequence"):          # HCLoader's null-boundary runs round each member
+            run = '<OptionalSegmentSequence min="0" max="-1"><BoundaryMarker boundary="bPlus" /></OptionalSegmentSequence>'
+            seq.insert(0, ET.fromstring(run))
+            seq.append(ET.fromstring(run))
         out = r.find(".//MorphologicalOutput")
         if len(out) == 2:
             out.insert(1, ET.fromstring("<InsertSegments><PhoneticShape>+</PhoneticShape></InsertSegments>"))
@@ -163,7 +167,7 @@ MUTATIONS = [
     ("boundary dropped", lambda r: (lambda out: out.remove(out.find("InsertSegments")))(
         _rule(r, "crLast").find(".//MorphologicalOutput"))),
     ("member made optional", lambda r: _rule(r, "crLast").find(
-        ".//HeadMorphologicalInput//OptionalSegmentSequence").set("min", "0")),
+        ".//HeadMorphologicalInput//SimpleContext/..").set("min", "0")),
     ("member narrowed to a feature class", lambda r: _rule(r, "crLast").find(
         ".//NonHeadMorphologicalInput//SimpleContext").set("naturalClass", "ncVoiced")),
     ("output MPR feature written", lambda r: _rule(r, "crLast").find(

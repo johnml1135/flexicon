@@ -342,7 +342,13 @@ def _compound_facts(root, grammar):
         return ",".join(sorted(table.get(i, "?" + i) for i in (value or "").split()))
 
     def member(seq):
-        kids = list(seq)
+        # HCLoader wraps a member in optional runs of the null-boundary markers (a leading and a
+        # trailing OptionalSegmentSequence min=0 of BoundaryMarkers only; it adds them to every
+        # stem pattern): not part of what grammar.xml says, so they are dropped before comparing.
+        def null_boundary_run(k):
+            return (k.tag == "OptionalSegmentSequence" and k.get("min") == "0"
+                    and len(k) > 0 and all(c.tag == "BoundaryMarker" for c in k))
+        kids = [k for k in seq if not null_boundary_run(k)]
         if len(kids) == 1 and kids[0].tag == "OptionalSegmentSequence" and \
                 (kids[0].get("min"), kids[0].get("max")) == ("1", "-1") and len(kids[0]) == 1 \
                 and kids[0][0].tag == "SimpleContext" and \
