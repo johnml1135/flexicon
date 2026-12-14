@@ -321,3 +321,51 @@ def test_the_importer_has_no_mapping_that_the_parser_does_not_supply():
     for field in ("left_pos", "right_pos", "result_pos", "left_mpr", "right_mpr", "head_last",
                   "max_apps", "active", "exo"):
         assert field in src, field
+
+
+# ------------------------------------------------------------------ members as HCLoader writes them
+# A grammar.xml FieldWorks itself wrote wraps each member in PrefixNull / SuffixNull runs
+# (HCLoader.cs 2330-2346): exactly those, around one any-segment run, are accepted.
+
+def test_members_wrapped_in_hcloader_null_boundary_runs_import_like_bare_ones(tmp_path):
+    bare = parse(tmp_path, cg.with_compounds())
+    wrapped = parse(tmp_path, cg.hcloader_shaped(cg.with_compounds()))
+    assert wrapped.compound_rules == bare.compound_rules
+    assert len(wrapped.compound_rules) == 4      # the exocentric pair is one rule
+
+
+def test_one_member_wrapped_and_the_other_bare_is_accepted(tmp_path):
+    def f(r):
+        cg.add_null_boundary(r)
+        cg.wrap_member(r.find(HEAD + "/PhoneticSequence"))
+    assert parse(tmp_path, cg.with_compounds(f)).compound_rules == \
+        parse(tmp_path, cg.with_compounds()).compound_rules
+
+
+def _wrap(mutate):
+    def f(r):
+        cg.hcloader_shaped(r)
+        mutate(r.find(CR + "/CompoundingSubrules/CompoundingSubrule/HeadMorphologicalInput/PhoneticSequence"))
+    return f
+
+
+NULL_REFUSALS = [
+    ("a second leading run",
+     lambda s: s.insert(0, ET.fromstring(cg.NULL_RUN_BEFORE % "bNull"))),
+    ("a second trailing run",
+     lambda s: s.append(ET.fromstring(cg.NULL_RUN_AFTER % "bNull"))),
+    ("a run in the middle",
+     lambda s: s.insert(2, ET.fromstring(cg.NULL_RUN_BEFORE % "bNull"))),
+    ("the leading run in the trailing order", lambda s: s[0].append(s[0][0])),
+    ("a run of the word boundary", lambda s: s[0][0].set("boundary", "bHash")),
+    ("a run made required", lambda s: s[0].set("min", "1")),
+    ("a run bounded above", lambda s: s[0].set("max", "2")),
+    ("a run of one marker", lambda s: s[0].remove(s[0][0])),
+    ("a run holding a segment", lambda s: s[0].append(ET.fromstring('<SimpleContext naturalClass="ncC" />'))),
+]
+
+
+@pytest.mark.parametrize("name,mutate", NULL_REFUSALS, ids=[r[0] for r in NULL_REFUSALS])
+def test_anything_but_hcloaders_null_runs_is_refused(tmp_path, name, mutate):
+    msg = refusal(tmp_path, cg.with_compounds(_wrap(mutate)))
+    assert "any-segment run" in msg, msg

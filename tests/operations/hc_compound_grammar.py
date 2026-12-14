@@ -71,3 +71,32 @@ def with_compounds(extra=None, rules=None):
     if extra:
         extra(root)
     return root
+
+
+NULL_RUN_BEFORE = '<OptionalSegmentSequence min="0" max="-1"><BoundaryMarker boundary="%s" /><BoundaryMarker boundary="bPlus" /></OptionalSegmentSequence>'
+NULL_RUN_AFTER = '<OptionalSegmentSequence min="0" max="-1"><BoundaryMarker boundary="bPlus" /><BoundaryMarker boundary="%s" /></OptionalSegmentSequence>'
+
+
+def add_null_boundary(root, ident="bNull"):
+    """The null boundary HCLoader adds to every table (cs 2759), spelled as FieldWorks writes it."""
+    defs = root.find(".//BoundaryDefinitions")
+    if defs.find("BoundaryDefinition[@id='%s']" % ident) is None:
+        defs.append(ET.fromstring(
+            '<BoundaryDefinition id="%s"><Representations><Representation>^0</Representation>'
+            "<Representation>*0</Representation><Representation>&amp;0</Representation>"
+            "<Representation>∅</Representation></Representations></BoundaryDefinition>" % ident))
+
+
+def wrap_member(seq, ident="bNull"):
+    """Wrap a member in HCLoader's PrefixNull and SuffixNull runs (cs 2330-2346, 2348-2353)."""
+    seq.insert(0, ET.fromstring(NULL_RUN_BEFORE % ident))
+    seq.append(ET.fromstring(NULL_RUN_AFTER % ident))
+
+
+def hcloader_shaped(root):
+    """Every compound member in ``root`` wrapped as FieldWorks / HCLoader writes it."""
+    add_null_boundary(root)
+    for r in root.iter("CompoundingRule"):
+        for seq in r.iter("PhoneticSequence"):
+            wrap_member(seq)
+    return root

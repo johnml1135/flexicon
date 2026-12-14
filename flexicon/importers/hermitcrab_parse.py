@@ -413,6 +413,7 @@ class _Parser:
         self.seen = {}
         self.rule_els = {}
         self.compound_els = {}
+        self.null_boundaries = set()
 
     # -- refusals
     def refuse(self, el, message, attr=None):
@@ -784,6 +785,8 @@ class _Parser:
             self.refuse_inactive(el)
             reps = [(r.text or "") for r in el.findall("Representations/Representation")]
             # HCLoader adds the null boundary and "." itself to every table.
+            if reps in null_bdry:
+                self.null_boundaries.add(ident)
             if reps in null_bdry or reps == ["."]:
                 continue
             if len(reps) != 1 or reps[0] not in ("+", "#"):
@@ -1082,7 +1085,7 @@ class _Parser:
                             "subrule for a compound rule, 1947-1959)" % len(subs))
         sub = subs[0]
         self.refuse_inactive_sub(sub)
-        head_head, boundary = self.compound_subrule(sub)
+        head_head, boundary = self.compound_subrule(sub, m)
         return _RawCompound(ident, el, _name(el), poses["head"], poses["non-head"],
                             poses["output"], restr["head"], restr["non-head"],
                             head_head, int(cap), el.get("isActive") != "no", boundary)
@@ -1092,7 +1095,26 @@ class _Parser:
             self.refuse(sub, 'isActive="no" cannot be imported (a compound rule has no '
                              "subrule flag; HCLoader reads none)")
 
-    def compound_subrule(self, sub):
+    def strip_null_runs(self, m, kids):
+        """HCLoader's own grammar.xml wraps each member in PrefixNull / SuffixNull (cs 2330-2346):
+        a first optional run (min 0, max unbounded) of the null boundary then the morpheme
+        boundary, a last one of the morpheme boundary then the null boundary. Those two, at
+        those places, are dropped; any other optional boundary run stays and is refused."""
+        plus = {i for i, rep in m.boundaries if rep == "+"}
+
+        def run(k, first, second):
+            ms = list(k)
+            return (k.tag == "OptionalSegmentSequence"
+                    and (k.get("min"), k.get("max")) == ("0", "-1") and len(ms) == 2
+                    and all(x.tag == "BoundaryMarker" for x in ms)
+                    and ms[0].get("boundary") in first and ms[1].get("boundary") in second)
+        if kids and run(kids[0], self.null_boundaries, plus):
+            kids = kids[1:]
+        if kids and run(kids[-1], plus, self.null_boundaries):
+            kids = kids[:-1]
+        return kids
+
+    def compound_subrule(self, sub, m):
         """Validate a compound subrule; returns ``(head_last, boundary)``."""
         if sub.find("VariableFeatures") is not None:
             self.refuse(sub.find("VariableFeatures"), "alpha variables on a compound "
@@ -1110,7 +1132,7 @@ class _Parser:
             if len(seqs) != 1:
                 self.refuse(inp, "%d PhoneticSequence elements (HCLoader's member pattern "
                                  "is one Any+ run)" % len(seqs))
-            kids = list(seqs[0])
+            kids = self.strip_null_runs(m, list(seqs[0]))
             ok = (len(kids) == 1 and kids[0].tag == "OptionalSegmentSequence"
                   and kids[0].get("min") == "1" and kids[0].get("max") == "-1"
                   and len(kids[0]) == 1 and kids[0][0].tag == "SimpleContext"

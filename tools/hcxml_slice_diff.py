@@ -341,14 +341,32 @@ def _compound_facts(root, grammar):
     def names(table, value):
         return ",".join(sorted(table.get(i, "?" + i) for i in (value or "").split()))
 
+    NULL_REPS = ["^0", "*0", "&0", "\u2205"]
+    bdry_rep = {}
+    for b in root.iter("BoundaryDefinition"):
+        bdry_rep[b.get("id")] = [(r.text or "") for r in b.findall("Representations/Representation")]
+    null_ids = {i for i, reps in bdry_rep.items() if reps == NULL_REPS}
+    plus_ids = {i for i, reps in bdry_rep.items() if reps == ["+"]}
+
+    def run_of(k, first, second):
+        """k is HCLoader's PrefixNull / SuffixNull run (HCLoader.cs 2330-2346): an optional run
+        min=0 max=-1 of exactly two boundary markers, (null, morpheme) or (morpheme, null)."""
+        if k.tag != "OptionalSegmentSequence" or (k.get("min"), k.get("max")) != ("0", "-1"):
+            return False
+        ms = list(k)
+        return (len(ms) == 2 and all(m.tag == "BoundaryMarker" for m in ms)
+                and ms[0].get("boundary") in first and ms[1].get("boundary") in second)
+
     def member(seq):
-        # HCLoader wraps a member in optional runs of the null-boundary markers (a leading and a
-        # trailing OptionalSegmentSequence min=0 of BoundaryMarkers only; it adds them to every
-        # stem pattern): not part of what grammar.xml says, so they are dropped before comparing.
-        def null_boundary_run(k):
-            return (k.tag == "OptionalSegmentSequence" and k.get("min") == "0"
-                    and len(k) > 0 and all(c.tag == "BoundaryMarker" for c in k))
-        kids = [k for k in seq if not null_boundary_run(k)]
+        # HCLoader wraps a member in PrefixNull (null then morpheme boundary) first and SuffixNull
+        # (morpheme boundary then null) last (AnyPlus, cs 2348-2353): not part of what grammar.xml
+        # says, so exactly those two, at exactly those places, are dropped before comparing. Any
+        # other optional boundary run stays in the member's text and is a difference.
+        kids = list(seq)
+        if kids and run_of(kids[0], null_ids, plus_ids):
+            kids = kids[1:]
+        if kids and run_of(kids[-1], plus_ids, null_ids):
+            kids = kids[:-1]
         if len(kids) == 1 and kids[0].tag == "OptionalSegmentSequence" and \
                 (kids[0].get("min"), kids[0].get("max")) == ("1", "-1") and len(kids[0]) == 1 \
                 and kids[0][0].tag == "SimpleContext" and \

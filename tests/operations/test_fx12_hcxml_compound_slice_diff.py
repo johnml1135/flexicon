@@ -29,15 +29,14 @@ def projected(root):
     """The projection HCLoader would give: a disabled rule is skipped (cs 254) and the
     boundary '+' is always written between the members (cs 1956, 2017, 2044)."""
     root = copy.deepcopy(root)
+    cg.add_null_boundary(root)
     defs = root.find(".//MorphologicalRuleDefinitions")
     for r in list(defs.findall("CompoundingRule")):
         if r.get("isActive") == "no":
             defs.remove(r)
             continue
         for seq in r.iter("PhoneticSequence"):          # HCLoader's null-boundary runs round each member
-            run = '<OptionalSegmentSequence min="0" max="-1"><BoundaryMarker boundary="bPlus" /></OptionalSegmentSequence>'
-            seq.insert(0, ET.fromstring(run))
-            seq.append(ET.fromstring(run))
+            cg.wrap_member(seq)
         out = r.find(".//MorphologicalOutput")
         if len(out) == 2:
             out.insert(1, ET.fromstring("<InsertSegments><PhoneticShape>+</PhoneticShape></InsertSegments>"))
@@ -172,6 +171,19 @@ MUTATIONS = [
         ".//NonHeadMorphologicalInput//SimpleContext").set("naturalClass", "ncVoiced")),
     ("output MPR feature written", lambda r: _rule(r, "crLast").find(
         ".//MorphologicalOutput").set("MPRFeatures", "mprA")),
+    ("an extra null-boundary run after the member", lambda r: _rule(r, "crLast").find(
+        ".//HeadMorphologicalInput/PhoneticSequence").append(ET.fromstring(cg.NULL_RUN_AFTER % "bNull"))),
+    ("a second null-boundary run before the member", lambda r: _rule(r, "crLast").find(
+        ".//HeadMorphologicalInput/PhoneticSequence").insert(0, ET.fromstring(cg.NULL_RUN_BEFORE % "bNull"))),
+    ("a null-boundary run of the wrong order", lambda r: _rule(r, "crLast").find(
+        ".//HeadMorphologicalInput/PhoneticSequence")[0].append(
+        _rule(r, "crLast").find(".//HeadMorphologicalInput/PhoneticSequence")[0][0])),
+    ("a boundary run of the word boundary", lambda r: _rule(r, "crLast").find(
+        ".//HeadMorphologicalInput/PhoneticSequence")[0][0].set("boundary", "bHash")),
+    ("a null-boundary run in the middle of a member", lambda r: _rule(r, "crLast").find(
+        ".//NonHeadMorphologicalInput/PhoneticSequence").insert(2, ET.fromstring(cg.NULL_RUN_BEFORE % "bNull"))),
+    ("a null-boundary run made required", lambda r: _rule(r, "crLast").find(
+        ".//HeadMorphologicalInput/PhoneticSequence")[0].set("min", "1")),
     ("an extra subrule", lambda r: _rule(r, "crFirst").find("CompoundingSubrules").append(
         ET.fromstring(ET.tostring(_rule(r, "crFirst").find(".//CompoundingSubrule"))))),
 ]
