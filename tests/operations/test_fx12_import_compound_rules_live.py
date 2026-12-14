@@ -136,6 +136,67 @@ def test_synthetic_grammar_covers_every_mapped_place(live_runtime, tmp_path):
 
 
 @pytest.mark.live_phase("Project", "create")
+@pytest.mark.parametrize("case", ["edge-cases/compounding-non-recursive",
+                                  "edge-cases/fieldworks-default-compounding"])
+def test_a_projection_hcloader_wrote_re_imports_and_its_slice_is_equal(live_runtime, case, tmp_path):
+    """HCLoader's own grammar.xml wraps each compound member in null-boundary runs (cs 2330-2346).
+    Import a compound grammar, project it with hc-project, import THAT projection into a second
+    project and project again: the second projection's compound slice equals the first's."""
+    import hcxml_slice_diff
+    from flexicon.importers.hermitcrab import ImportHermitCrabGrammar
+    from flexicon.importers.hermitcrab_parse import parse_grammar
+    _need_fpc()
+    gxml = os.path.join(fx09.FPC_DIR, case, "grammar.xml")
+    first = str(tmp_path / "first.xml")
+    tag = os.path.basename(case).replace("-", "")[:30]
+    r1 = ImportHermitCrabGrammar(gxml, live_runtime, "A" + tag)
+    _project_with_hc(r1["project"], first, "A" + tag)
+    members = [seq for r in ET_parse(first).iter("CompoundingRule") for seq in r.iter("PhoneticSequence")]
+    assert members and all(len(seq) == 3 for seq in members)         # null run, Any+, null run: HCLoader's own
+    _drop_derived_inflection_type_features(first)
+    model = parse_grammar(first)                                      # the importer accepts that shape
+    assert len(model.compound_rules) > 0
+    r2 = ImportHermitCrabGrammar(first, live_runtime, "B" + tag)
+    second = str(tmp_path / "second.xml")
+    _project_with_hc(r2["project"], second, "B" + tag)
+    assert hcxml_slice_diff.diff_compound(first, second) == []
+    assert hcxml_slice_diff.count_compound(first) == ours_count(second) > 0
+
+
+def _drop_derived_inflection_type_features(path):
+    """HCLoader adds the "lexEntryInflTypes" group (the variant-type features) and an empty
+    Clitics stratum to every
+    projection and the importer refuses a group it cannot reproduce (fx-09). That is not what
+    this test is about, so the derived features, group and stratum are removed from the projection before
+    it is re-imported; the compound rules are left exactly as HCLoader wrote them. (Grammars whose
+    affix rules HCLoader also wraps in optional runs, such as fieldworks-compound-rules, still
+    refuse in fx-09's environment reader: a different construct, not tested here.)"""
+    import xml.etree.ElementTree as ET
+    tree = ET.parse(path)
+    box = tree.getroot().find(".//MorphologicalPhonologicalRuleFeatures")
+    for g in box.findall("MorphologicalPhonologicalRuleFeatureGroup"):
+        if g.findtext("Name") == "lexEntryInflTypes":
+            gone = set(g.get("features").split())
+            box.remove(g)
+            for f in box.findall("MorphologicalPhonologicalRuleFeature"):
+                if f.get("id") in gone:
+                    box.remove(f)
+    strata = tree.getroot().find(".//Strata")
+    for st in strata.findall("Stratum"):
+        if st.findtext("Name") == "Clitics" and not list(st)[1:]:      # HCLoader's empty Clitics stratum
+            strata.remove(st)
+    for parent in list(tree.getroot().iter()):                          # HCLoader's Properties blocks
+        for c in parent.findall("Properties"):
+            parent.remove(c)
+    tree.write(path, encoding="utf-8")
+
+
+def ET_parse(path):
+    import xml.etree.ElementTree as ET
+    return ET.parse(path).getroot()
+
+
+@pytest.mark.live_phase("Project", "create")
 def test_a_grammar_without_compound_rules_gets_no_default_rules(live_runtime, tmp_path):
     """HCLoader writes its two POS-less default compounding rules only when a project has no
     compound rule and NoDefaultCompounding is unset (HCLoader.cs 248-250); the importer sets
