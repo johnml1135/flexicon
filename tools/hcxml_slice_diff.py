@@ -2,7 +2,7 @@
 #   hcxml_slice_diff.py
 #
 #   Tool: compare the affix-process subrules, the head-feature / stem-name facts
-#         (fx-11) and the compound rules (fx-12) of a HermitCrab grammar.xml with
+#         (fx-11) and the compound rules (fx-12) and MPR feature groups (fx-13) of a HermitCrab grammar.xml with
 #         the same parts of an HCLoader projection of the imported project.
 #
 #         fpc has no FieldWorks witness for most grammars (none at all for
@@ -134,8 +134,22 @@ def load(path, grammar=False):
         n.text = (n.text or "").strip().strip("-")         # entry's headword, "-x-", "x-" or "-x"
     if grammar:
         _as_loaded(root)
+        _name_as_loaded(root)
     nd.canon_tree(root)            # normalises in place (ids and references to content keys)
     return root
+
+
+def _name_as_loaded(root):
+    """HCLoader names an affix rule by its entry's headword, which is the lexeme form: the LAST
+    subrule. When that subrule is a plain affix form (not a process) the headword is its inserted
+    shape, so a rule whose last subrule is plain is named so on the grammar side too (the importer
+    gives the lexeme form that shape, and a process lexeme form the rule's own name)."""
+    for rule in root.iter("MorphologicalRule"):
+        subs = rule.findall("MorphologicalSubrules/MorphologicalSubrule")
+        if subs and not _is_process(subs[-1]):
+            ins = subs[-1].find("MorphologicalOutput/InsertSegments/PhoneticShape")
+            if ins is not None and (ins.text or "").strip():
+                rule.find("Name").text = (ins.text or "").strip().strip("+-")
 
 
 def diff(grammar_xml, projection_xml):
@@ -421,15 +435,97 @@ def count_compound(grammar_xml):
     return len(_compound_facts(ET.parse(grammar_xml).getroot(), True))
 
 
+# ------------------------------------------------------------------ MPR feature groups and their use sites (fx-13)
+#
+# Fourth slice: the MPR features of a grammar, the three groups HCLoader builds from them
+# (HCLoader.cs 181-205: inflClasses = Any group of every inflection class, exceptionFeatures = All
+# group of every exception feature, lexEntryInflTypes = All group of every inflectional variant
+# type), and where each feature is used, owner by owner:
+#   group|name|matchType|member names (sorted)
+#   <entry key>|mpr=names                      (a lexical entry's ruleFeatures)
+#   <subrule key>|required=names|out=names     (an affix subrule's MorphologicalInput / Output)
+#   phon|<rule name>|sub<i>|required=..|excluded=..    (a phonological subrule)
+# plus the compound rules' restrictions and output feature, which _compound_facts reads by name.
+# Features are compared BY NAME (HCLoader names an MPR feature by its short name), the ids of the two
+# documents being unrelated. Entries and affix subrules are keyed as in the head slice.
+#
+# WHAT THIS PROVES: the imported project's HCLoader projection puts the same features in the same
+# groups and uses them in the same places as grammar.xml, for the constructs above. WHAT IT DOES NOT
+# PROVE: that a grammar.xml with a feature in no group, or a class hierarchy (a subclass expansion of a
+# requirement is part of what grammar.xml lists), was reproduced as FieldWorks would hold it; that
+# FieldWorks' own UI or parser agrees (no FieldWorks witness has an MPR group but two, which hold the
+# default inflectional variant types); the order of features in a group; outputType (HCLoader's
+# groups always overwrite); phonological rules with the same name beyond their multiset.
+
+
+DEFAULT_INFL_TYPES = ("Irregular Inflectional Variant", "Past Variant", "Plural Variant")
+
+
+def _mpr_facts(root, grammar):
+    names = {m.get("id"): (m.text or "").strip()
+             for m in root.iter("MorphologicalPhonologicalRuleFeature")}
+
+    def nm(value):
+        return ",".join(sorted(names.get(i, "?" + i) for i in (value or "").split()))
+
+    keys = _owner_keys(root, grammar)
+    out = []
+    for g in root.iter("MorphologicalPhonologicalRuleFeatureGroup"):
+        out.append("group|%s|%s|%s" % ((g.findtext("Name") or "").strip(),
+                                       g.get("matchType") or "any",     # the DTD default
+                                       nm(g.get("features"))))
+    if grammar and not any(f.startswith("group|lexEntryInflTypes|") for f in out):
+        # a FieldWorks project always holds its three default inflectional variant types, which
+        # HCLoader projects as this group; a grammar that does not list it is not asked to remove them
+        out.append("group|lexEntryInflTypes|all|%s" % ",".join(sorted(DEFAULT_INFL_TYPES)))
+    for e in root.iter("LexicalEntry"):
+        out.append("%s|mpr=%s" % (keys[e], nm(e.get("ruleFeatures"))))
+    for r in root.iter("MorphologicalRule"):
+        for sub in r.findall("MorphologicalSubrules/MorphologicalSubrule"):
+            inp, outp = sub.find("MorphologicalInput"), sub.find("MorphologicalOutput")
+            out.append("%s|required=%s|excluded=%s|out=%s" % (
+                keys[sub], nm(inp.get("requiredMPRFeatures")), nm(inp.get("excludedMPRFeatures")),
+                nm(outp.get("MPRFeatures"))))
+    for pr in root.iter("PhonologicalRule"):
+        for i, sub in enumerate(pr.findall("PhonologicalSubrules/PhonologicalSubrule")):
+            out.append("phon|%s|sub%d|required=%s|excluded=%s" % (
+                (pr.findtext("Name") or "").strip(), i, nm(sub.get("requiredMPRFeatures")),
+                nm(sub.get("excludedMPRFeatures"))))
+    for r in root.iter("CompoundingRule"):
+        if grammar and r.get("isActive") == "no":
+            continue
+        sub = r.find("CompoundingSubrules/CompoundingSubrule/MorphologicalOutput")
+        out.append("compound|%s|headprod=%s|nonheadprod=%s|out=%s" % (
+            (r.findtext("Name") or "").strip(), nm(r.get("headProdRestrictionsMprFeatures")),
+            nm(r.get("nonHeadProdRestrictionsMprFeatures")),
+            nm(sub.get("MPRFeatures")) if sub is not None else ""))
+    return sorted(unicodedata.normalize("NFD", x) for x in out)
+
+
+def diff_mpr(grammar_xml, projection_xml):
+    """Unified diff of the MPR groups and their use sites, grammar.xml vs projection ([] = same)."""
+    want = _mpr_facts(ET.parse(grammar_xml).getroot(), True)
+    got = _mpr_facts(ET.parse(projection_xml).getroot(), False)
+    if want == got:
+        return []
+    return list(difflib.unified_diff(want, got, "grammar.xml", "projection", lineterm="", n=0))
+
+
+def count_mpr(grammar_xml):
+    """How many MPR features the grammar declares (0 = nothing to check)."""
+    return len(ET.parse(grammar_xml).getroot().findall(".//MorphologicalPhonologicalRuleFeature"))
+
+
 def diff_all(grammar_xml, projection_xml):
-    """The three slices (affix processes, head features / stem names, compound rules)."""
+    """The four slices (affix processes, head features / stem names, compound rules, MPR groups)."""
     return (diff(grammar_xml, projection_xml) + diff_head(grammar_xml, projection_xml)
-            + diff_compound(grammar_xml, projection_xml))
+            + diff_compound(grammar_xml, projection_xml) + diff_mpr(grammar_xml, projection_xml))
 
 
 if __name__ == "__main__":
     d = diff_all(sys.argv[1], sys.argv[2])
     print("\n".join(d) if d else "NO DIFFERENCES in %d process subrules, %d head-feature / "
-          "stem-name constructs and %d compound rules"
-          % (count(sys.argv[1]), count_head(sys.argv[1]), count_compound(sys.argv[1])))
+          "stem-name constructs, %d compound rules and %d MPR features"
+          % (count(sys.argv[1]), count_head(sys.argv[1]), count_compound(sys.argv[1]),
+             count_mpr(sys.argv[1])))
     sys.exit(1 if d else 0)

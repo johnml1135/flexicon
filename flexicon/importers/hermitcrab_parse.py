@@ -724,9 +724,9 @@ class _Parser:
                                "inflClasses, exceptionFeatures and lexEntryInflTypes "
                                "(HCLoader.cs 181-205)" % gname)
             kind, match = MPR_GROUPS[gname]
-            if g.get("matchType") != match:
+            if (g.get("matchType") or "any") != match:           # the DTD default is "any"
                 self.refuse(g, "matchType %r on group %s (HCLoader builds it as %s, cs %s)"
-                            % (g.get("matchType"), gname, match.upper(),
+                            % (g.get("matchType") or "any", gname, match.upper(),
                                {"inflClasses": "181", "exceptionFeatures": "192",
                                 "lexEntryInflTypes": "201"}[gname]), "matchType")
             if gname in names:

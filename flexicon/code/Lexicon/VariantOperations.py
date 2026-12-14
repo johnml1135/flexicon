@@ -233,6 +233,41 @@ class VariantOperations(BaseOperations):
             return new_type
 
     @OperationsMethod
+    def DeleteType(self, variant_type):
+        """
+        Delete a variant type (and any subtypes it owns) from the variant entry types list.
+
+        Args:
+            variant_type: The ``ILexEntryType`` (or ``ILexEntryInflType``) to delete.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``variant_type`` is None.
+            FP_ParameterError: If an entry reference still uses the type or one of its
+                subtypes (nothing is deleted).
+
+        Example:
+            >>> project.Variants.DeleteType(project.Variants.FindType("Plural Variant"))
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(variant_type, "variant_type")
+        vtype = concrete(variant_type)
+        doomed = [vtype] + [concrete(x) for x in vtype.SubPossibilitiesOS]
+        for t in doomed:
+            for ref in self.project.lp.LexDbOA.Entries:
+                for er in ref.EntryRefsOS:
+                    if any(int(x.Hvo) == int(t.Hvo) for x in er.VariantEntryTypesRS):
+                        raise FP_ParameterError(
+                            "The variant type is still used by an entry; "
+                            "remove it from the entry first.")
+        owner = vtype.Owner
+        with self._TransactionCM("Delete variant type"):
+            owner_seq = (owner.PossibilitiesOS if hasattr(owner, "PossibilitiesOS")
+                         and any(int(x.Hvo) == int(vtype.Hvo) for x in owner.PossibilitiesOS)
+                         else owner.SubPossibilitiesOS)
+            owner_seq.Remove(vtype)
+
+    @OperationsMethod
     def FindType(self, name):
         """
         Find a variant type by name.

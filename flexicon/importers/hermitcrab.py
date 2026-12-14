@@ -126,6 +126,7 @@ class _Importer:
         # Each MPR feature is the FieldWorks object HCLoader derives it from, by its group:
         # an exception feature (ProdRestrict), an inflection class, or an inflectional
         # variant type (HCLoader.cs 181-205).
+        self.build_infl_types()
         for ident, text in self.m.mpr:
             kind = self.m.mpr_kind[ident]
             if kind == "exception":
@@ -137,9 +138,30 @@ class _Importer:
                 self.p.InflectionFeatures.InflectionClassSetAbbreviation(feat, text)
                 self.note(ident, feat, "MoInflClass")
             else:
-                feat = self.p.Variants.CreateInflType(text)
+                feat = self.infl_type[text]
                 self.note(ident, feat, "LexEntryInflType")
             self.mpr[ident] = feat
+
+    def build_infl_types(self):
+        """The variant types HCLoader turns into the ``lexEntryInflTypes`` group (cs 201-205).
+        Every FieldWorks project starts with three (Irregular, Past, Plural), so a grammar that
+        has no such group keeps them (a witness holds them too); one that has the group gets
+        exactly its types: a default of the same name is reused, any other is deleted, and a
+        missing one is created."""
+        self.infl_type = {}
+        wanted = [t for i, t in self.m.mpr if self.m.mpr_kind[i] == "infltype"]
+        if not wanted:
+            return
+        V = self.p.Variants
+        have = {}
+        for t in list(V.GetAllTypes()):
+            if getattr(t, "ClassName", None) == "LexEntryInflType":
+                have[V.GetTypeName(t)] = t
+        for name, t in have.items():
+            if name not in wanted:
+                V.DeleteType(t)
+        for name in wanted:
+            self.infl_type[name] = have.get(name) or V.CreateInflType(name)
 
     # --------------------------------------------------- head features, stem names
     def build_head_features(self):
