@@ -40,7 +40,10 @@ def projected(root):
         out = r.find(".//MorphologicalOutput")
         if len(out) == 2:
             out.insert(1, ET.fromstring("<InsertSegments><PhoneticShape>+</PhoneticShape></InsertSegments>"))
-    return root
+    for r in root.iter("MorphologicalRule"):                  # a projection names a rule's gloss
+        if r.find("Gloss") is None:
+            ET.SubElement(r, "Gloss").text = r.findtext("MorphemeId")
+    return rich.add_default_infl_types(root)
 
 
 def write(tmp_path, root, name):

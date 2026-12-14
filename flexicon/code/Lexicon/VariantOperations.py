@@ -256,16 +256,17 @@ class VariantOperations(BaseOperations):
         for t in doomed:
             for ref in self.project.lp.LexDbOA.Entries:
                 for er in ref.EntryRefsOS:
-                    if any(int(x.Hvo) == int(t.Hvo) for x in er.VariantEntryTypesRS):
+                    if self._Members(er, "VariantEntryTypesRS").contains(t):
                         raise FP_ParameterError(
                             "The variant type is still used by an entry; "
                             "remove it from the entry first.")
         owner = vtype.Owner
+        seq = self._Members(owner, "SubPossibilitiesOS")
+        if hasattr(owner, "PossibilitiesOS"):          # a top-level type: its owner is the list
+            seq = self._Members(owner, "PossibilitiesOS")
+        member = seq.require(vtype)
         with self._TransactionCM("Delete variant type"):
-            owner_seq = (owner.PossibilitiesOS if hasattr(owner, "PossibilitiesOS")
-                         and any(int(x.Hvo) == int(vtype.Hvo) for x in owner.PossibilitiesOS)
-                         else owner.SubPossibilitiesOS)
-            owner_seq.Remove(vtype)
+            seq.remove(member)
 
     @OperationsMethod
     def FindType(self, name):

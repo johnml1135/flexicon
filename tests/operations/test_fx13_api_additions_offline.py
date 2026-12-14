@@ -38,7 +38,7 @@ def test_create_infl_type_makes_a_lexentryinfltype_in_the_variant_list():
 
 def test_delete_type_refuses_a_type_in_use_before_removing():
     s = _src("VariantOperations.py", "DeleteType")
-    assert s.index("VariantEntryTypesRS") < s.index("_TransactionCM") < s.index(".Remove(")
+    assert s.index("VariantEntryTypesRS") < s.index("_TransactionCM") < s.index(".remove(")
 
 
 def test_pyi_stubs_list_the_new_operations():
