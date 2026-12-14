@@ -273,7 +273,7 @@ glosses of the type, cs 782-795; an affix: needs type slots, 1751-1832; a phonol
 `LoadMprFeatures` drops it, 2659-2670), `excludedMPRFeatures` on an affix (as before), output
 `MPRFeatures` on an inflectional affix (HCLoader writes none), a class in a compound member
 restriction, an exception feature as a compound result, two classes where the FieldWorks object holds
-one, a class on entries of two parts of speech.
+one, a class on entries of two parts of speech, two classes of one name (case-folded) under one part of speech.
 
 **API added for this slice:** `MSA.SetDerivInflectionClass`, `Variants.CreateInflType`,
 `Variants.DeleteType`.
@@ -282,8 +282,26 @@ one, a class on entries of two parts of speech.
 (name, matchType, members) and use sites (entries, affix subrules' required/excluded/output features,
 phonological rules, compound restrictions and outputs), all by feature name. Calibrated offline by
 `test_fx13_hcxml_mpr_slice_diff.py` (each mutation must produce a diff). Not proved: that FieldWorks'
-own parser agrees (no witness has an inflection class), and the null-boundary wraps and class naming
-HCLoader gives a process rule's input (a pre-existing limit of the process slice).
+own parser agrees (no witness has an inflection class).
+
+The process slice writes a variable input part (one optional run, min 0 max -1, of a featureless
+class: `ProcPart("any")`) the way HCLoader loads it, `AnyStar()` (cs 1340-1345, 2306-2312): the null
+boundary run, HCLoader's own class "Any", the null boundary run, whatever the grammar named the
+class. A hand-written grammar omits that wrap; one HCLoader wrote already carries it and is left
+alone. This is what `edge-cases/same-form-allomorphs-by-class` needed (review P2-2): its folded
+`Any_fe` input differed only by the wrap and the class name.
+
+**Limits of the MPR groups (review P3).** Two choices are not read from grammar.xml, which gives a
+class no part of speech and says nothing about the default variant types:
+
+- A class no entry carries goes to the grammar's first part of speech. Two classes whose names match
+  without case under one part of speech (carried by entries of it, or both unused) are refused by
+  name, because FieldWorks holds one class of a name per part of speech (`InflectionClassCreate`).
+- A grammar that declares `lexEntryInflTypes` gets exactly its types, so the three default
+  inflectional variant types a FieldWorks project starts with (Irregular, Past, Plural) are deleted
+  unless the group names them. The project then lacks FieldWorks' shipped default list items (their
+  well-known GUIDs); `DeleteType` refuses when an entry still uses the type, and in a new project
+  nothing does. A grammar with no such group keeps the three.
 
 ## Not yet
 

@@ -126,6 +126,63 @@ def _as_loaded(root):
     own = ET.Element("FeatureNaturalClass", {"id": "hcloaderAny"})
     ET.SubElement(own, "Name").text = "Any"
     ncs.insert(0, own)
+    _variables_as_loaded(root)
+
+
+def _variables_as_loaded(root):
+    """A process input part that is one optional run, min 0 max -1, of one featureless natural
+    class is what the importer authors as an IPhVariable (hermitcrab_parse, ``ProcPart("any")``).
+    HCLoader loads a variable as ``AnyStar()`` (HCLoader.cs 1340-1345, 2306-2312): the null
+    boundary run, any segment zero or more times with its own "Any" class, the null boundary run,
+    whatever the grammar named the class. grammar.xml written by hand omits that wrap, so the
+    grammar side is written the way the loaded project shows it; a part that already carries the
+    wrap (grammar.xml FieldWorks wrote) is three children and is left alone."""
+    NULL_REPS = ["^0", "*0", "&0", "\u2205"]
+    featureless = {nc.get("id") for nc in root.iter("FeatureNaturalClass")
+                   if nc.find("FeatureValue") is None}
+    ids = {}
+    for b in root.iter("BoundaryDefinition"):
+        reps = [(r.text or "") for r in b.findall("Representations/Representation")]
+        if reps == NULL_REPS:
+            ids.setdefault("null", b.get("id"))
+        elif reps == ["+"]:
+            ids.setdefault("plus", b.get("id"))
+    made = None
+
+    def boundary(kind, reps):
+        nonlocal made
+        if kind not in ids:
+            if made is None:
+                table = root.find(".//CharacterDefinitionTable")
+                made = table.find("BoundaryDefinitions")
+                if made is None:
+                    made = ET.SubElement(table, "BoundaryDefinitions")
+            d = ET.SubElement(made, "BoundaryDefinition", {"id": "hcloader" + kind})
+            rs = ET.SubElement(d, "Representations")
+            for r in reps:
+                ET.SubElement(rs, "Representation").text = r
+            ids[kind] = d.get("id")
+        return ids[kind]
+
+    def run(first, second):
+        o = ET.Element("OptionalSegmentSequence", {"min": "0", "max": "-1"})
+        for k in (first, second):
+            ET.SubElement(o, "BoundaryMarker", {"boundary": boundary(k, NULL_REPS if k == "null" else ["+"])})
+        return o
+
+    for inp in root.iter("MorphologicalInput"):
+        for seq in inp.findall("PhoneticSequence"):
+            kids = list(seq)
+            if len(kids) != 1 or kids[0].tag != "OptionalSegmentSequence":
+                continue
+            oss = kids[0]
+            inner = list(oss)
+            if (oss.get("min"), oss.get("max")) != ("0", "-1") or len(inner) != 1 or \
+                    inner[0].tag != "SimpleContext" or inner[0].get("naturalClass") not in featureless:
+                continue
+            inner[0].set("naturalClass", "hcloaderAny")
+            seq.insert(0, run("null", "plus"))
+            seq.append(run("plus", "null"))
 
 
 def load(path, grammar=False):

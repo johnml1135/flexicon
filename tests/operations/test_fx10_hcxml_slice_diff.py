@@ -52,6 +52,39 @@ def two_rules(root):
     first.append(twin)
 
 
+def hcloader_wrap_variables(p):
+    """Write each variable (min 0 max -1 of the featureless class) the way HCLoader loads it,
+    AnyStar (cs 2306-2312): null run, the class "Any", null run."""
+    table = p.find(".//CharacterDefinitionTable")
+    defs = table.find("BoundaryDefinitions")
+    if defs is None:
+        defs = ET.SubElement(table, "BoundaryDefinitions")
+    have = {tuple(r.text for r in b.iter("Representation")): b.get("id")
+            for b in defs.findall("BoundaryDefinition")}
+    ids = {}
+    for key, reps in (("bN", ("^0", "*0", "&0", "\u2205")), ("bP", ("+",))):
+        if reps not in have:
+            d = ET.SubElement(ET.SubElement(defs, "BoundaryDefinition", {"id": key}), "Representations")
+            for r in reps:
+                ET.SubElement(d, "Representation").text = r
+        ids[key] = have.get(reps, key)
+
+    def run(a, b):
+        o = ET.Element("OptionalSegmentSequence", {"min": "0", "max": "-1"})
+        ET.SubElement(o, "BoundaryMarker", {"boundary": a})
+        ET.SubElement(o, "BoundaryMarker", {"boundary": b})
+        return o
+
+    for seq in p.iter("PhoneticSequence"):
+        kids = list(seq)
+        if len(kids) == 1 and kids[0].tag == "OptionalSegmentSequence" and \
+                kids[0].get("min") == "0" and len(kids[0]) == 1 and \
+                kids[0][0].get("naturalClass") == "ncAny":
+            kids[0][0].set("naturalClass", "hcAny")
+            seq.insert(0, run(ids["bN"], ids["bP"]))
+            seq.append(run(ids["bP"], ids["bN"]))
+
+
 def files(tmp_path, mutate=None, base=None):
     g = with_process(base)
     p = copy.deepcopy(g)                                   # the "projection": same content ...
@@ -59,6 +92,7 @@ def files(tmp_path, mutate=None, base=None):
     own = ET.Element("FeatureNaturalClass", {"id": "hcAny"})
     ET.SubElement(own, "Name").text = "Any"
     ncs.insert(0, own)
+    hcloader_wrap_variables(p)
     if mutate:
         mutate(p)
     return (rich.write(tmp_path, g, "g.xml"), rich.write(tmp_path, p, "p.xml"))
@@ -77,6 +111,10 @@ def sub(p):
 MUTATIONS = {
     "part class": lambda p: sub(p).findall(".//PhoneticSequence")[1].find("SimpleContext").set("naturalClass", "ncVoiced"),
     "repetition bound": lambda p: sub(p).findall(".//OptionalSegmentSequence")[1].set("max", "3"),
+    "variable loses its trailing null run": lambda p: (lambda seq: seq.remove(list(seq)[-1]))(
+        sub(p).findall(".//PhoneticSequence")[0]),
+    "variable takes a segment class": lambda p: sub(p).findall(".//PhoneticSequence")[0].findall(
+        ".//SimpleContext")[0].set("naturalClass", "ncVoiced"),
     "inserted text": lambda p: sub(p).find(".//PhoneticShape").__setattr__("text", "ba+"),
     "copy names another part": lambda p: sub(p).findall(".//CopyFromInput")[0].set("index", "p2"),
     "action order": lambda p: (lambda out: out.insert(0, out[1]))(sub(p).find("MorphologicalOutput")),
