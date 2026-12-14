@@ -47,46 +47,42 @@ CASES = {
 ALL_CASES = sorted({g for gs in CASES.values() for g in gs})
 
 
-def _read_back(name, model):
-    """Open the saved project read-only; every compound rule's content, as the model says."""
+def _read_back(name, model, guids):
+    """Open the saved project read-only; every compound rule's content, as the model says
+    (parts of speech and exception features compared by the guid the importer reported)."""
     from flexicon import FLExProject
     project = FLExProject()
     project.OpenProject(name, writeEnabled=False)
     try:
         rules = project.MorphRules
+        g = lambda o: None if o is None else str(o.Guid)  # noqa: E731
         got = []
         for r in rules.GetAllCompoundRules():
-            kind = "exo" if not r.is_endo_compound else "endo"
+            kind = "endo" if r.is_endo_compound else "exo"
             info = {w: rules.GetCompoundMsaInfo(r, w) for w in ("left", "right", "result")}
-            nm = lambda i: (None if i["part_of_speech"] is None  # noqa: E731
-                            else project.POS.GetName(i["part_of_speech"]))
-            prod = lambda objs: sorted(project.InflectionFeatures.ExceptionFeatureGetName(o)  # noqa: E731
-                                       for o in objs)
-            hl = rules.GetHeadLast(r) if kind == "endo" else None
-            head = rules.GetHeadProdRestrictions(r)
-            non = rules.GetNonHeadProdRestrictions(r)
-            got.append((rules.GetName(r), kind, hl, nm(info["left"]), nm(info["right"]),
-                        nm(info["result"]), prod(head), prod(non), rules.IsDisabled(r),
-                        rules.GetLinker(r)))
-        pos = dict(model.pos)
-        mpr = dict(model.mpr)
+            got.append((rules.GetName(r), kind,
+                        rules.GetHeadLast(r) if kind == "endo" else None,
+                        g(info["left"]["part_of_speech"]), g(info["right"]["part_of_speech"]),
+                        g(info["result"]["part_of_speech"]),
+                        sorted(g(o) for o in rules.GetHeadProdRestrictions(r)),
+                        sorted(g(o) for o in rules.GetNonHeadProdRestrictions(r)),
+                        rules.IsDisabled(r), rules.GetLinker(r)))
+        gid = lambda i: None if i is None else guids[i]  # noqa: E731
         want = []
         for c in model.compound_rules:
-            if c.exo:
-                head_mpr, non_mpr = c.right_mpr, c.left_mpr
-            elif c.head_last:
+            if c.exo or c.head_last:
                 head_mpr, non_mpr = c.right_mpr, c.left_mpr
             else:
                 head_mpr, non_mpr = c.left_mpr, c.right_mpr
             want.append((c.name, "exo" if c.exo else "endo", None if c.exo else c.head_last,
-                         pos.get(c.left_pos), pos.get(c.right_pos), pos.get(c.result_pos),
-                         sorted(mpr[x] for x in head_mpr), sorted(mpr[x] for x in non_mpr),
+                         gid(c.left_pos), gid(c.right_pos), gid(c.result_pos),
+                         sorted(guids[x] for x in head_mpr), sorted(guids[x] for x in non_mpr),
                          not c.active, None))
         assert sorted(got, key=repr) == sorted(want, key=repr)
-        hc = project.ParserParameters.GetParameters()
-        assert hc["HC"]["NoDefaultCompounding"] is True
-        caps = sorted(hc["CompoundRules"].values())
-        assert caps == sorted(c.max_apps for c in model.compound_rules if c.max_apps != 1)
+        params = project.ParserParameters.GetParameters()
+        assert params["HC"]["NoDefaultCompounding"] is True
+        assert sorted(params["CompoundRules"].values()) == \
+            sorted(c.max_apps for c in model.compound_rules if c.max_apps != 1)
         return len(got)
     finally:
         project.CloseProject()
@@ -98,7 +94,7 @@ def _run(live_runtime, gxml, name, tmp_path):
     import hcxml_slice_diff
     model = parse_grammar(gxml)
     report = ImportHermitCrabGrammar(gxml, live_runtime, name)
-    assert _read_back(name, model) == len(model.compound_rules) > 0
+    assert _read_back(name, model, report["guid_map"]) == len(model.compound_rules) > 0
     ours = str(tmp_path / "ours.xml")
     _project_with_hc(report["project"], ours, name)
     diff = hcxml_slice_diff.diff_all(gxml, ours)

@@ -15,6 +15,14 @@ Targets 4.14.0.
 
 ### Added
 
+- **HermitCrab import: compound rules (fx-12).** The importer now authors endocentric (head first or
+  last) and exocentric compound rules with the fx-06 API: member and result parts of speech, member
+  exception features, repeat limit and `isActive` (a disabled rule). HCLoader builds each compound's
+  subrule itself, so a subrule that says more than "two any-segment members, in order, one `+`" is
+  refused by name, as are head-feature selection, output restrictions and subcategorization. The
+  importer always sets `NoDefaultCompounding`, so HCLoader's POS-less default rules never appear.
+  `tools/hcxml_slice_diff.py` gains a compound-rule slice (30 calibration mutations);
+  `docs/HERMITCRAB_IMPORT.md` lists what is and is not compared.
 - **HermitCrab grammar import.** `flexicon.importers.hermitcrab.ImportHermitCrabGrammar(grammar_xml, project_dir, name)`
   builds a new FLEx project from a HermitCrabInput `grammar.xml` through flexicon's own API
   (phonology, natural classes, environments, POS, entries with allomorphs and MSAs, inflection
