@@ -261,8 +261,9 @@ class VariantOperations(BaseOperations):
                             "The variant type is still used by an entry; "
                             "remove it from the entry first.")
         owner = vtype.Owner
-        seq = self._Members(owner, "SubPossibilitiesOS")
-        if hasattr(owner, "PossibilitiesOS"):          # a top-level type: its owner is the list
+        if hasattr(owner, "SubPossibilitiesOS"):       # a subtype: its owner is a type
+            seq = self._Members(owner, "SubPossibilitiesOS")
+        else:                                          # a top-level type: its owner is the list
             seq = self._Members(owner, "PossibilitiesOS")
         member = seq.require(vtype)
         with self._TransactionCM("Delete variant type"):

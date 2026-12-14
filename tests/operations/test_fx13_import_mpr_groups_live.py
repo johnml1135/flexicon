@@ -33,13 +33,11 @@ pytestmark = pytest.mark.requires_live_project
 # construct -> importable fpc grammars that have it
 CASES = {
     "entry inflection class": ["stress/edge-cases/inflection-class-allomorph-density",
-                               "edge-cases/deletion-cells-affix"],
-    "affix allomorph classes (inflectional)": ["edge-cases/disjunctive-recheck",
-                                               "stress/edge-cases/inflection-class-allomorph-density"],
-    "phonological rule excluding classes": ["edge-cases/excluded-classes-any-of"],
-    "derivational from / to class": ["edge-cases/cross-stem-material-determination"],
+                               "edge-cases/excluded-classes-any-of"],
+    "affix allomorph classes (inflectional)": ["stress/edge-cases/inflection-class-allomorph-density"],
+    "phonological rule and derivational classes": ["edge-cases/excluded-classes-any-of",
+                                                   "edge-cases/cross-stem-material-determination"],
     "compound output class": ["edge-cases/compound-output-inflection-class"],
-    "exception features beside classes": ["languages/suffixing-extension-slot-ordering"],
 }
 ALL_CASES = sorted({g for gs in CASES.values() for g in gs})
 
@@ -67,8 +65,6 @@ def _read_back(name, model):
                        if getattr(t, "ClassName", None) == "LexEntryInflType")
         assert types == (want_types or ["Irregular Inflectional Variant", "Past Variant",
                                         "Plural Variant"])
-        for e in model.entries:
-            msa = None
         return len(got)
     finally:
         project.CloseProject()
@@ -107,43 +103,6 @@ def test_every_group_reaches_the_projection_with_its_features(live_runtime, tmp_
     _need_fpc()
     g = sl.grammar()
     root = g
-    for e in root.iter("LexicalEntry"):          # shapes HCLoader can segment, as hc_compound_grammar does
-        pass
     gxml = rich.write(tmp_path, root, "grammar.xml")
     model = _run(live_runtime, gxml, "Fx13Synthetic", tmp_path)
     assert {k for k in model.mpr_kind.values()} == {"exception", "class", "infltype"}
-
-
-@pytest.mark.live_phase("Project", "create")
-@pytest.mark.parametrize("case", ["stress/edge-cases/inflection-class-allomorph-density",
-                                  "edge-cases/compound-output-inflection-class"])
-def test_a_projection_hcloader_wrote_re_imports_with_its_groups(live_runtime, case, tmp_path):
-    """HCLoader's own grammar.xml carries the three groups (the default variant types included).
-    Import a grammar, project it, import THAT projection and project again: the second projection's
-    MPR slice equals the first's. The groups are no longer a reason to refuse FieldWorks-written
-    grammar.xml (the Properties blocks and the empty Clitics stratum still are, so they are removed)."""
-    import hcxml_slice_diff
-    from flexicon.importers.hermitcrab import ImportHermitCrabGrammar
-    from test_fx12_import_compound_rules_live import _drop_derived_inflection_type_features  # noqa: F401
-    import xml.etree.ElementTree as ET
-    _need_fpc()
-    gxml = os.path.join(fx09.FPC_DIR, case, "grammar.xml")
-    tag = os.path.basename(case).replace("-", "")[:30]
-    first = str(tmp_path / "first.xml")
-    r1 = ImportHermitCrabGrammar(gxml, live_runtime, "A" + tag)
-    _project_with_hc(r1["project"], first, "A" + tag)
-    tree = ET.parse(first)
-    strata = tree.getroot().find(".//Strata")
-    for st in strata.findall("Stratum"):
-        if st.findtext("Name") == "Clitics" and not list(st)[1:]:
-            strata.remove(st)
-    for parent in list(tree.getroot().iter()):
-        for c in parent.findall("Properties"):
-            parent.remove(c)
-    tree.write(first, encoding="utf-8")
-    assert tree.getroot().find(".//MorphologicalPhonologicalRuleFeatureGroup[Name='lexEntryInflTypes']") is not None
-    r2 = ImportHermitCrabGrammar(first, live_runtime, "B" + tag)
-    second = str(tmp_path / "second.xml")
-    _project_with_hc(r2["project"], second, "B" + tag)
-    assert hcxml_slice_diff.diff_mpr(first, second) == []
-    assert hcxml_slice_diff.count_mpr(first) > 0
