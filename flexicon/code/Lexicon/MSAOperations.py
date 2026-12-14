@@ -1663,6 +1663,50 @@ class MSAOperations(BaseOperations):
         with self._TransactionCM("Set derivational from-stem-name"):
             deriv.FromStemNameRA = target
 
+    @OperationsMethod
+    def SetDerivInflectionClass(self, msa_or_hvo, infl_class_or_hvo_or_None, side="from"):
+        """
+        Set (or clear with None) the inflection class of a derivational affix MSA:
+        ``MoDerivAffMsa.FromInflectionClassRA`` (side ``"from"``, the class the input
+        stem must have, with its subclasses) or ``ToInflectionClassRA`` (side ``"to"``,
+        the class the output gets). HCLoader reads both (HCLoader.cs 995-1004).
+
+        Args:
+            msa_or_hvo: A derivational affix MSA (object, HVO or GUID).
+            infl_class_or_hvo_or_None: An ``IMoInflClass`` or its HVO; None clears.
+            side (str): ``"from"`` or ``"to"``.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``msa_or_hvo`` is None.
+            FP_ParameterError: If the MSA is not a ``MoDerivAffMsa``, ``side`` is not
+                "from"/"to", or the class argument is not an ``IMoInflClass``.
+
+        Notes:
+            - The class is not checked against the from / to part of speech (LCM does
+              not; FieldWorks' UI offers only that part of speech's classes).
+
+        Example:
+            >>> project.MSA.SetDerivInflectionClass(msa, regular, side="from")
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(msa_or_hvo, "msa_or_hvo")
+        if side not in ("from", "to"):
+            raise FP_ParameterError(f"side must be 'from' or 'to'; got {side!r}")
+        msa = self._Resolve(msa_or_hvo, "MoMorphSynAnalysis")
+        if getattr(msa, "ClassName", None) != "MoDerivAffMsa":
+            raise FP_ParameterError(
+                "SetDerivInflectionClass requires a MoDerivAffMsa; got "
+                f"{getattr(msa, 'ClassName', None)!r}."
+            )
+        target = self._Resolve(infl_class_or_hvo_or_None, "MoInflClass", allow_none=True)
+        deriv = concrete(msa)
+        with self._TransactionCM("Set derivational inflection class"):
+            if side == "from":
+                deriv.FromInflectionClassRA = target
+            else:
+                deriv.ToInflectionClassRA = target
+
     def __RequireMsaClass(self, sense_or_msa, class_name, caller):
         """Raise FP_ParameterError unless the MSA is ``class_name``."""
         self._ValidateParam(sense_or_msa, "sense_or_msa")

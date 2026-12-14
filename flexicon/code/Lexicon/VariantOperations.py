@@ -18,6 +18,7 @@ from ..BaseOperations import BaseOperations, OperationsMethod, wrap_enumerable
 from SIL.LCModel import (
     ILexEntry,  # kept for liblcm contract scan
     ILexEntryInflType,  # kept for liblcm contract scan
+    ILexEntryInflTypeFactory,
     ILexEntryRef,  # kept for liblcm contract scan
     ILexEntryRefFactory,
     ILexEntryType,
@@ -187,6 +188,49 @@ class VariantOperations(BaseOperations):
             if vtype.SubPossibilitiesOS.Count > 0:
                 for subtype in vtype.SubPossibilitiesOS:
                     yield concrete(subtype)
+
+    @OperationsMethod
+    def CreateInflType(self, name, abbreviation=None, wsHandle=None):
+        """
+        Create an inflectional variant type (``ILexEntryInflType``) in the variant
+        entry types list.
+
+        HCLoader turns every ``LexEntryInflType`` of a project into an MPR feature of
+        the group ``lexEntryInflTypes`` (HCLoader.cs 201-205), named by the type's
+        short name, so creating one is how that feature comes to exist.
+
+        Args:
+            name (str): The type's name (analysis writing system).
+            abbreviation (str, optional): Its abbreviation; defaults to ``name``.
+            wsHandle (int, optional): Writing system handle; default analysis.
+
+        Returns:
+            ILexEntryInflType: The new type.
+
+        Raises:
+            FP_ReadOnlyError: If the project is not write-enabled.
+            FP_NullParameterError: If ``name`` is None.
+            FP_ParameterError: If ``name`` is empty or a type of that name exists.
+
+        Example:
+            >>> irregular = project.Variants.CreateInflType("Irregular Plural")
+        """
+        self._EnsureWriteEnabled()
+        self._ValidateParam(name, "name")
+        if not name or not name.strip():
+            raise FP_ParameterError("Name cannot be empty")
+        if self.FindType(name) is not None:
+            raise FP_ParameterError(f"A variant type named '{name}' already exists")
+        ws = self.__WSHandle(wsHandle)
+        types = self.project.lp.LexDbOA.VariantEntryTypesOA
+        with self._TransactionCM(f"Create inflectional variant type '{name}'"):
+            factory = self.project.project.ServiceLocator.GetService(ILexEntryInflTypeFactory)
+            new_type = factory.Create()
+            types.PossibilitiesOS.Add(new_type)
+            new_type.Name.set_String(ws, TsStringUtils.MakeString(name, ws))
+            new_type.Abbreviation.set_String(
+                ws, TsStringUtils.MakeString(abbreviation or name, ws))
+            return new_type
 
     @OperationsMethod
     def FindType(self, name):
